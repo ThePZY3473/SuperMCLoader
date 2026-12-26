@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -88,6 +89,59 @@ class VersionConfigTest {
         f.writeVersion("26.4.1", LauncherFixture.versionJson("26.4.1", null, "net.minecraft.client.main.Main", List.of()));
         VersionConfig.ResolvedVersion r = VersionConfig.load(f.versions.resolve("26.4.1/26.4.1.json")).resolve(f.versions);
         assertNull(r.loaderInfo());
+    }
+
+    @Test
+    void rootModpackVersionInfersMcVersionFromPatches() throws Exception {
+        LauncherFixture f = LauncherFixture.create(root);
+        // FCL / PCL 导出的自包含 root 版本：无 inheritsFrom，顶层为合并后的完整配置，patches 中带 game/fabric
+        Map<String, Object> gamePatch = new LinkedHashMap<>();
+        gamePatch.put("id", "game");
+        gamePatch.put("version", "26.4");
+        gamePatch.put("mainClass", "net.minecraft.client.main.Main");
+        Map<String, Object> fabricPatch = new LinkedHashMap<>();
+        fabricPatch.put("id", "fabric");
+        fabricPatch.put("version", "0.20.1");
+
+        String id = "[26.4] Rapid Optimization";
+        Map<String, Object> v = LauncherFixture.versionJson(id, null,
+                "net.fabricmc.loader.impl.launch.knot.KnotClient",
+                List.of(LauncherFixture.library("net.fabricmc:fabric-loader:0.20.1",
+                        "net/fabricmc/fabric-loader/0.20.1/fabric-loader-0.20.1.jar", null)));
+        v.put("jar", id);
+        v.put("root", true);
+        v.put("patches", List.of(gamePatch, fabricPatch));
+        f.writeVersion(id, v);
+        f.addVersionJar(id, "client");
+
+        VersionConfig.ResolvedVersion r = VersionConfig.load(f.versions.resolve(id).resolve(id + ".json"))
+                .resolve(f.versions);
+        assertEquals(id, r.baseVersion);
+        assertEquals(id, r.topId);
+        assertEquals("26.4", r.mcVersion);
+        assertEquals(id, r.jarId);
+        assertEquals(f.versions.resolve(id).resolve(id + ".jar"), r.baseClientJar());
+        VersionConfig.LoaderInfo info = r.loaderInfo();
+        assertNotNull(info);
+        assertEquals(LoaderType.FABRIC, info.loader());
+        assertEquals("0.20.1", info.version());
+    }
+
+    @Test
+    void jarFieldOverridesBaseClientJar() throws Exception {
+        LauncherFixture f = LauncherFixture.create(root);
+        String baseId = "26.4";
+        f.writeVersion(baseId, LauncherFixture.versionJson(baseId, null, "net.minecraft.client.main.Main", List.of()));
+        f.writeVersion("other", LauncherFixture.versionJson("other", null, "net.minecraft.client.main.Main", List.of()));
+        f.addVersionJar("other", "client-other");
+
+        Map<String, Object> child = LauncherFixture.versionJson("child", baseId, null, List.of());
+        child.put("jar", "other");
+        f.writeVersion("child", child);
+        VersionConfig.ResolvedVersion r = VersionConfig.load(f.versions.resolve("child/child.json")).resolve(f.versions);
+        assertEquals("other", r.jarId);
+        assertEquals(f.versions.resolve("other").resolve("other.jar"), r.baseClientJar());
+        assertEquals("26.4", r.mcVersion);
     }
 
     @Test

@@ -29,18 +29,20 @@ public final class VersionConfig {
     public final String inheritsFrom;
     public final String mainClass;
     public final String type;
+    public final String jar;
     public final List<Library> libraries;
     public final List<Object> jvmArgs;
     public final List<Object> gameArgs;
     public final Map<String, Object> raw;
 
-    private VersionConfig(Path jsonFile, String id, String inheritsFrom, String mainClass, String type,
+    private VersionConfig(Path jsonFile, String id, String inheritsFrom, String mainClass, String type, String jar,
                           List<Library> libraries, List<Object> jvmArgs, List<Object> gameArgs, Map<String, Object> raw) {
         this.jsonFile = jsonFile;
         this.id = id;
         this.inheritsFrom = inheritsFrom;
         this.mainClass = mainClass;
         this.type = type;
+        this.jar = jar;
         this.libraries = libraries;
         this.jvmArgs = jvmArgs;
         this.gameArgs = gameArgs;
@@ -58,6 +60,7 @@ public final class VersionConfig {
         String inheritsFrom = MiniJson.str(root, "inheritsFrom", null);
         String mainClass = MiniJson.str(root, "mainClass", null);
         String type = MiniJson.str(root, "type", null);
+        String jar = MiniJson.str(root, "jar", null);
 
         List<Library> libraries = new ArrayList<>();
         List<Object> libList = MiniJson.asList(root.get("libraries"));
@@ -115,7 +118,7 @@ public final class VersionConfig {
                 gameArgs.addAll(game);
             }
         }
-        return new VersionConfig(jsonFile, id, inheritsFrom, mainClass, type, libraries, jvmArgs, gameArgs, root);
+        return new VersionConfig(jsonFile, id, inheritsFrom, mainClass, type, jar, libraries, jvmArgs, gameArgs, root);
     }
 
     /** Maven 坐标 → libraries 目录下的相对路径。 */
@@ -181,8 +184,57 @@ public final class VersionConfig {
             mergedGame.addAll(c.gameArgs);
         }
         VersionConfig base = chain.get(chain.size() - 1);
+        // 客户端 jar 的版本 id：与 HMCL/FCL 的 Version.merge 一致，子版本 jar 字段非空时优先，否则继承基础版本
+        String jarId = null;
+        for (int i = 0; i < chain.size(); i++) {
+            String j = chain.get(i).jar;
+            if (j != null && !j.isBlank()) {
+                jarId = j.trim();
+                break;
+            }
+        }
+        if (jarId == null) {
+            jarId = base.id;
+        }
         return new ResolvedVersion(chain, mergedLibraries, resolvedMainClass, chain.get(0).id, base.id,
-                this.type != null ? this.type : base.type, versionsDir, mergedJvm, mergedGame);
+                this.type != null ? this.type : base.type, jarId, inferMcVersion(chain, base.id),
+                versionsDir, mergedJvm, mergedGame);
+    }
+
+    /**
+     * 推断版本对应的 Minecraft 版本：
+     * 标准继承布局直接用基础版本 id；FCL/PCL 导出的自包含 root 整合包版本（如 "[26.4] Rapid Optimization"）
+     * 的 base id 不是原版版本号，需要从 patches 中的 game patch 或 supermc.mcVersion 推断。
+     */
+    private static String inferMcVersion(List<VersionConfig> chain, String baseId) {
+        if (baseId != null && baseId.matches("\\d+(\\.\\d+)+")) {
+            return baseId;
+        }
+        for (VersionConfig c : chain) {
+            List<Object> patches = MiniJson.asList(c.raw.get("patches"));
+            if (patches != null) {
+                for (Object o : patches) {
+                    Map<String, Object> patch = MiniJson.asMap(o);
+                    if (patch == null) {
+                        continue;
+                    }
+                    String patchId = MiniJson.str(patch, "id", "");
+                    String patchVersion = MiniJson.str(patch, "version", "");
+                    if ((patchId.equals("game") || patchId.equals("net.minecraft"))
+                            && !patchVersion.isBlank()) {
+                        return patchVersion;
+                    }
+                }
+            }
+            Map<String, Object> supermc = MiniJson.obj(c.raw, "supermc");
+            if (supermc != null) {
+                String v = MiniJson.str(supermc, "mcVersion", "");
+                if (!v.isBlank()) {
+                    return v;
+                }
+            }
+        }
+        return baseId;
     }
 
     /** 继承链合并后的版本信息。 */
@@ -193,19 +245,23 @@ public final class VersionConfig {
         public final String topId;
         public final String baseVersion;
         public final String type;
+        public final String jarId; // 客户端 jar 对应的版本 id（可能等于基础版本或 root 整合包版本 id）
+        public final String mcVersion; // 推断出的 Minecraft 版本（标准布局时等于 baseVersion）
         public final Path versionsDir;
         public final List<Object> jvmArgs;
         public final List<Object> gameArgs;
 
         ResolvedVersion(List<VersionConfig> chain, Map<String, Library> libraries, String mainClass,
-                        String topId, String baseVersion, String type, Path versionsDir,
-                        List<Object> jvmArgs, List<Object> gameArgs) {
+                        String topId, String baseVersion, String type, String jarId, String mcVersion,
+                        Path versionsDir, List<Object> jvmArgs, List<Object> gameArgs) {
             this.chain = chain;
             this.libraries = libraries;
             this.mainClass = mainClass;
             this.topId = topId;
             this.baseVersion = baseVersion;
             this.type = type;
+            this.jarId = jarId;
+            this.mcVersion = mcVersion == null || mcVersion.isBlank() ? baseVersion : mcVersion;
             this.versionsDir = versionsDir;
             this.jvmArgs = jvmArgs;
             this.gameArgs = gameArgs;
@@ -220,7 +276,7 @@ public final class VersionConfig {
         }
 
         public Path baseClientJar() {
-            return versionsDir.resolve(baseVersion).resolve(baseVersion + ".jar");
+            return versionsDir.resolve(jarId).resolve(jarId + ".jar");
         }
 
         public Path topJar() {

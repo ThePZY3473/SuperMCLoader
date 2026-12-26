@@ -18,9 +18,9 @@ Minecraft 是 Mojang Studios 的商标与作品；Forge、NeoForge、Fabric 分�
 
 ## 环境要求
 
-- Minecraft Java 版 **26.4 或 26.4.1**（首次使用前请先用启动器安装好对应的原版版本，保证 `versions/`、`libraries/` 与客户端 jar 完整）。
+- Minecraft Java 版 **26.4 或 26.4.1**（首次使用前请先用启动器安装好对应的原版版本，保证 `versions/`、`libraries/` 与客户端 jar 完整；如果使用 FCL 且实例中只有带 `patches` 的整合包版本、没有 `versions/26.4` 或 `versions/26.4.1`，运行 setup 时会自动从该整合包版本补全原版基础版本）。
 - Java 25（运行与构建）。
-- 支持标准 `versions/`、`libraries/` 目录结构的启动器：官方启动器、HMCL、PCL2 等（Prism/MultiMC 有限支持，见下文）。
+- 支持标准 `versions/`、`libraries/` 目录结构的启动器：官方启动器、HMCL、PCL2、**FCL（Fold Craft Launcher）** 等（FCL 兼容说明与 Prism/MultiMC 有限支持见下文）。
 
 ## 获取构建产物
 
@@ -44,6 +44,7 @@ java -jar supermc-setup.jar --game-dir "<实例目录>" --mc-version 26.4.1
 - `--mc-version` 可选 `26.4` 或 `26.4.1`（默认 `26.4.1`）。
 - 工具会把 `supermc-launcher-1.0.0.jar` 与 `supermc-agent-1.0.0.jar` 复制到 `<libraries>/com/cutepzy/supermc/`，并在 `<versions>/` 下生成 `SuperMCLoader-<mcVersion>/SuperMCLoader-<mcVersion>.json`。
 - 若自动推导的目录不对，可加 `--launcher-root <启动器根目录>`、`--versions-dir <versions 目录>`、`--libraries-dir <libraries 目录>`；如果脚本找不到同目录下的 launcher/agent jar，用 `--launcher-jar`、`--agent-jar` 指定路径。
+- **FCL / 整合包实例**：FCL 会因为 `inheritsFrom` 指向的 `versions/<mcVersion>` 不存在而直接忽略 `SuperMCLoader-<mcVersion>` 版本（日志提示 `inherits from a nonexistent version`）。遇到这种布局时，setup 会扫描实例中带 `patches` 的自包含整合包版本（例如 `[26.4] Rapid Optimization`），从其 `game` patch 提取纯净的原版版本配置写入 `versions/<mcVersion>/<mcVersion>.json`，并把整合包版本目录中的客户端 jar（校验与官方 `downloads.client.sha1` 一致后）复用为 `versions/<mcVersion>/<mcVersion>.jar`。已存在的原版基础版本不会被覆盖。若实例中既没有基础版本也没有可补全的整合包版本，setup 会打印警告，此时请先用启动器安装对应的原版版本后重新运行 setup。
 
 完成后，在启动器的版本列表中即可看到并选择 `SuperMCLoader-26.4.1`（或 `SuperMCLoader-26.4`）。
 
@@ -73,6 +74,7 @@ SuperMCLoader **不会自动下载、安装或生成 Forge / NeoForge / Fabric �
 - 同时安装了多个加载器：优先选择 `launcher_profiles.json` 中 `lastVersionId` 指向的候选，否则选择最新的匹配版本。
 - 一个加载器都没安装：按原版启动。
 - 启动器目录无法自动识别时，配置 `.superloader/config.json`（见上）。
+- **FCL（Fold Craft Launcher）**：FCL 通过 `mio.Wrapper` 启动游戏，并会在启动前过滤版本配置中的 `org.lwjgl` 等库、改用自带的 LWJGL 与运行时。SuperMCLoader 检测到 `mio.Wrapper` 父进程时会自动进入 FCL 兼容模式：继承父 JVM 的平台属性、代理与 `classpath` 中 FCL 注入的运行时，并以 `mio.Wrapper` 包装目标加载器主类启动子进程；加载器严格校验也会按 FCL 的库过滤规则识别自带 LWJGL。FCL 导入的整合包版本（如 `[26.4] Rapid Optimization`，带 `patches`、没有 `inheritsFrom`）同样会作为加载器候选被检测与委托。注意：如果 FCL 为该整合包版本开启了版本隔离，则整合包自身的 `mods/`、`config/` 在该版本目录中，而 `SuperMCLoader-<mcVersion>` 入口默认不隔离（使用 `.minecraft/` 下的 `mods/`、`config/`）；需要时可在 FCL 的版本设置中调整。
 - **Prism / MultiMC**：SuperMCLoader 可读取 `instances/<实例>/mmc-pack.json` 识别组件并在菜单中展示模组，但 Prism 不生成标准 `versions/<id>/<id>.json`，因此默认无法委托其加载器启动（会按原版启动并在日志中说明）；如需完整使用，请使用标准 `versions/libraries` 布局的启动器，或参考 [docs/模组识别方式.md](docs/模组识别方式.md)。
 
 ### 3. 启动与模组管理

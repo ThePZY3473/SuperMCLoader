@@ -9,7 +9,10 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -83,6 +86,11 @@ public final class SetupMain {
         copy(launcherJar, launcherTarget);
         copy(agentJar, agentTarget);
 
+        // FCL / 整合包实例常见布局：只有带 patches 的自包含 root 版本（例如 "[26.4] Rapid Optimization"），
+        // 没有 versions/26.4/26.4.json。FCL 会因为 inheritsFrom 找不到 26.4 而直接忽略入口版本，
+        // 因此这里先从 root 版本的 game patch 补全原版基础版本配置，并复用其已下载的客户端 jar。
+        BaseEnsureResult baseResult = ensureBaseVersion(versionsDir, mcVersion);
+
         String versionId = "SuperMCLoader-" + mcVersion;
         Path versionDir = versionsDir.resolve(versionId);
         Files.createDirectories(versionDir);
@@ -102,11 +110,24 @@ public final class SetupMain {
         supermc.put("mcVersion", mcVersion);
         supermc.put("agentJar", LAUNCHER_GROUP_PATH + "/supermc-agent-" + VERSION + ".jar");
 
+        Map<String, Object> baseRaw = readJsonOrNull(versionsDir.resolve(mcVersion).resolve(mcVersion + ".json"));
+        String entryType = baseRaw == null ? null : MiniJson.str(baseRaw, "type", null);
+        String entryTime = baseRaw == null ? null : MiniJson.str(baseRaw, "time", null);
+        String entryReleaseTime = baseRaw == null ? null : MiniJson.str(baseRaw, "releaseTime", null);
+        if (entryTime == null || entryTime.isBlank()) {
+            entryTime = OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
+        }
+        if (entryReleaseTime == null || entryReleaseTime.isBlank()) {
+            entryReleaseTime = entryTime;
+        }
+
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("id", versionId);
         root.put("inheritsFrom", mcVersion);
         root.put("jar", mcVersion);
-        root.put("type", "release");
+        root.put("type", entryType == null || entryType.isBlank() ? "release" : entryType);
+        root.put("time", entryTime);
+        root.put("releaseTime", entryReleaseTime);
         root.put("mainClass", "com.cutepzy.supermc.launcher.SuperMcMain");
         root.put("libraries", List.of(library));
         root.put("supermc", supermc);
@@ -120,11 +141,248 @@ public final class SetupMain {
         System.out.println("  启动器库: " + launcherTarget);
         System.out.println("  Agent  : " + agentTarget);
         System.out.println("  基础版本: " + mcVersion);
+        if (baseResult.createdJson) {
+            System.out.println("  已从整合包版本 \"" + baseResult.sourceVersionId + "\" 的 game patch 补全原版基础版本配置: "
+                    + versionsDir.resolve(mcVersion).resolve(mcVersion + ".json"));
+        }
+        if (baseResult.copiedJar) {
+            System.out.println("  已复用客户端 jar: " + baseResult.jarTarget);
+        }
+        if (baseResult.warning != null) {
+            System.out.println("警告: " + baseResult.warning);
+        }
         System.out.println();
         System.out.println("下一步：在启动器中选择 \"" + versionId + "\" 启动。");
         System.out.println("安装 Forge / NeoForge / Fabric 后，再次选择该入口启动即可自动检测并委托给对应加载器；");
         System.out.println("只启动原版或其他版本时，SuperMCLoader 不参与。");
         return 0;
+    }
+
+    // ------------------------------------------------------------------
+    // 原版基础版本补全（FCL / 整合包 root 版本布局）
+    // ------------------------------------------------------------------
+
+    private record BaseCandidate(Map<String, Object> gamePatch, Path clientJar,
+                                 String sourceVersionId, boolean sha1Matched) {
+    }
+
+    private static final class BaseEnsureResult {
+        boolean createdJson;
+        boolean copiedJar;
+        String sourceVersionId;
+        Path jarTarget;
+        String warning;
+    }
+
+    /**
+     * 确保 versions/&lt;mc&gt;/&lt;mc&gt;.json 与对应客户端 jar 可用。
+     * 如果基础版本不存在，则从实例中已安装的自包含 root 版本（带 patches，且 game patch 的 version 为当前 MC 版本）
+     * 提取原版配置并复制其客户端 jar。
+     */
+    private static BaseEnsureResult ensureBaseVersion(Path versionsDir, String mcVersion) {
+        BaseEnsureResult result = new BaseEnsureResult();
+        Path baseDir = versionsDir.resolve(mcVersion);
+        Path baseJson = baseDir.resolve(mcVersion + ".json");
+
+        boolean jsonOk = Files.isRegularFile(baseJson);
+        Map<String, Object> existingBase = jsonOk ? readJsonOrNull(baseJson) : null;
+        if (jsonOk && existingBase == null) {
+            jsonOk = false; // 损坏的 json，视为不存在
+        }
+
+        String jarId = mcVersion;
+        if (existingBase != null) {
+            String j = MiniJson.str(existingBase, "jar", null);
+            if (j != null && !j.isBlank()) {
+                jarId = j;
+            }
+        }
+        Path targetJar = versionsDir.resolve(jarId).resolve(jarId + ".jar");
+        boolean jarOk = isNonEmptyFile(targetJar);
+        if (jsonOk && jarOk) {
+            return result;
+        }
+
+        BaseCandidate candidate = findBaseCandidate(versionsDir, mcVersion);
+        if (candidate == null) {
+            result.warning = "实例中缺少原版基础版本 " + mcVersion + "，且未找到带 game patch 的整合包版本可补全；"
+                    + "部分启动器（如 FCL）可能不会显示该入口，请先安装 Minecraft " + mcVersion + " 后重新运行本工具";
+            return result;
+        }
+
+        result.sourceVersionId = candidate.sourceVersionId;
+        if (!jsonOk) {
+            Map<String, Object> base = new LinkedHashMap<>(candidate.gamePatch);
+            base.remove("priority");
+            base.remove("version");
+            base.remove("root");
+            base.remove("patches");
+            base.remove("supermc");
+            base.remove("inheritsFrom");
+            base.put("id", mcVersion);
+            base.put("jar", mcVersion);
+            String type = MiniJson.str(base, "type", null);
+            if (type == null || type.isBlank()) {
+                base.put("type", "release");
+            }
+            String now = OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
+            String time = MiniJson.str(base, "time", null);
+            if (time == null || time.isBlank()) {
+                base.put("time", now);
+                time = now;
+            }
+            String releaseTime = MiniJson.str(base, "releaseTime", null);
+            if (releaseTime == null || releaseTime.isBlank()) {
+                base.put("releaseTime", time);
+            }
+            try {
+                Files.createDirectories(baseDir);
+                Files.writeString(baseJson, MiniJson.stringify(base, true) + "\n", StandardCharsets.UTF_8);
+                result.createdJson = true;
+            } catch (IOException e) {
+                result.warning = "写入原版基础版本配置失败 " + baseJson + ": " + e.getMessage();
+                return result;
+            }
+            // 新建配置固定 jar=mcVersion，因此目标 jar 回到 baseDir
+            targetJar = baseDir.resolve(mcVersion + ".jar");
+            jarOk = isNonEmptyFile(targetJar);
+        }
+
+        if (!jarOk) {
+            try {
+                copy(candidate.clientJar, targetJar);
+                result.copiedJar = true;
+                result.jarTarget = targetJar;
+            } catch (IOException e) {
+                result.warning = "复制客户端 jar 失败（" + candidate.clientJar + " → " + targetJar + "）: " + e.getMessage();
+            }
+        }
+        if (!candidate.sha1Matched) {
+            String msg = "整合包版本 \"" + candidate.sourceVersionId + "\" 的客户端 jar SHA-1 与 game patch 中 downloads.client.sha1 不一致（仍复用）";
+            result.warning = result.warning == null ? msg : result.warning + "；" + msg;
+        }
+        return result;
+    }
+
+    /** 在 versions/* 中寻找带 game patch 且能提供客户端 jar 的 root 版本；优先 SHA-1 与官方清单匹配的。 */
+    private static BaseCandidate findBaseCandidate(Path versionsDir, String mcVersion) {
+        if (!Files.isDirectory(versionsDir)) {
+            return null;
+        }
+        List<Path> dirs = new ArrayList<>();
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(versionsDir)) {
+            for (Path p : ds) {
+                if (Files.isDirectory(p)) {
+                    dirs.add(p);
+                }
+            }
+        } catch (IOException e) {
+            return null;
+        }
+        dirs.sort(Comparator.comparing(p -> p.getFileName().toString()));
+
+        BaseCandidate fallback = null;
+        for (Path dir : dirs) {
+            String id = dir.getFileName().toString();
+            if (id.equals(mcVersion) || id.startsWith("SuperMCLoader")) {
+                continue;
+            }
+            Path json = dir.resolve(id + ".json");
+            if (!Files.isRegularFile(json)) {
+                continue;
+            }
+            Map<String, Object> raw = readJsonOrNull(json);
+            if (raw == null) {
+                continue;
+            }
+            Map<String, Object> gamePatch = findGamePatch(raw, mcVersion);
+            if (gamePatch == null) {
+                continue;
+            }
+            String jarId = MiniJson.str(raw, "jar", id);
+            if (jarId == null || jarId.isBlank()) {
+                jarId = id;
+            }
+            Path jar = versionsDir.resolve(jarId).resolve(jarId + ".jar");
+            if (!isNonEmptyFile(jar)) {
+                continue;
+            }
+            String expectedSha1 = expectedClientSha1(gamePatch);
+            boolean matched;
+            if (expectedSha1 == null || expectedSha1.isBlank()) {
+                matched = true;
+            } else {
+                try {
+                    matched = HashUtil.sha1(jar).equalsIgnoreCase(expectedSha1.trim());
+                } catch (IOException e) {
+                    matched = false;
+                }
+            }
+            BaseCandidate candidate = new BaseCandidate(gamePatch, jar, id, matched);
+            if (matched) {
+                return candidate;
+            }
+            if (fallback == null) {
+                fallback = candidate;
+            }
+        }
+        return fallback;
+    }
+
+    /** 从版本的 patches 中取出对应 MC 版本的 game patch（深拷贝，便于后续删改字段）。 */
+    private static Map<String, Object> findGamePatch(Map<String, Object> raw, String mcVersion) {
+        List<Object> patches = MiniJson.asList(raw.get("patches"));
+        if (patches == null) {
+            return null;
+        }
+        for (Object o : patches) {
+            Map<String, Object> patch = MiniJson.asMap(o);
+            if (patch == null) {
+                continue;
+            }
+            String patchId = MiniJson.str(patch, "id", "");
+            String patchVersion = MiniJson.str(patch, "version", "");
+            if (!patchVersion.equals(mcVersion)) {
+                continue;
+            }
+            if (!patchId.equals("game") && !patchId.equals("net.minecraft")) {
+                continue;
+            }
+            if (MiniJson.asList(patch.get("libraries")) == null) {
+                continue;
+            }
+            String mainClass = MiniJson.str(patch, "mainClass", "");
+            if (mainClass.isBlank()) {
+                continue;
+            }
+            Map<String, Object> copy = MiniJson.asMap(MiniJson.parse(MiniJson.stringify(patch)));
+            if (copy != null) {
+                return copy;
+            }
+        }
+        return null;
+    }
+
+    private static String expectedClientSha1(Map<String, Object> gamePatch) {
+        Map<String, Object> downloads = MiniJson.obj(gamePatch, "downloads");
+        Map<String, Object> client = downloads == null ? null : MiniJson.obj(downloads, "client");
+        return client == null ? null : MiniJson.str(client, "sha1", null);
+    }
+
+    private static Map<String, Object> readJsonOrNull(Path file) {
+        try {
+            return MiniJson.asMap(MiniJson.parse(Files.readString(file, StandardCharsets.UTF_8)));
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static boolean isNonEmptyFile(Path file) {
+        try {
+            return Files.isRegularFile(file) && Files.size(file) > 0;
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     // ------------------------------------------------------------------

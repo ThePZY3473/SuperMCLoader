@@ -127,6 +127,78 @@ class LoaderDetectorTest {
     }
 
     @Test
+    void detectsRootModpackVersionWithoutVanillaBaseDirectory() throws Exception {
+        // 模拟 FCL 实例：没有 versions/26.4，只有一个自包含 root 整合包版本（带 patches）
+        LauncherFixture f = LauncherFixture.create(root);
+        String id = "[26.4] Rapid Optimization";
+        String fabricPath = "net/fabricmc/fabric-loader/0.20.1/fabric-loader-0.20.1.jar";
+        String fabricSha = f.addLibrary(fabricPath, "fabric-loader");
+        f.addVersionJar(id, "client-jar");
+
+        Map<String, Object> gamePatch = new LinkedHashMap<>();
+        gamePatch.put("id", "game");
+        gamePatch.put("version", "26.4");
+        gamePatch.put("mainClass", "net.minecraft.client.main.Main");
+        Map<String, Object> fabricPatch = new LinkedHashMap<>();
+        fabricPatch.put("id", "fabric");
+        fabricPatch.put("version", "0.20.1");
+        fabricPatch.put("mainClass", "net.fabricmc.loader.impl.launch.knot.KnotClient");
+
+        Map<String, Object> v = LauncherFixture.versionJson(id, null,
+                "net.fabricmc.loader.impl.launch.knot.KnotClient",
+                List.of(LauncherFixture.library("net.fabricmc:fabric-loader:0.20.1", fabricPath, fabricSha)));
+        v.put("jar", id);
+        v.put("root", true);
+        v.put("patches", List.of(gamePatch, fabricPatch));
+        f.writeVersion(id, v);
+
+        LauncherLocator.Context ctx = LauncherLocator.locate(f.gameDir);
+        Optional<LoaderDetector.DetectedLoader> d = LoaderDetector.detect(ctx, "26.4", s -> { });
+        assertTrue(d.isPresent());
+        assertEquals(LoaderType.FABRIC, d.get().loader());
+        assertEquals("0.20.1", d.get().loaderVersion());
+        assertEquals("26.4", d.get().mcVersion());
+        assertEquals(id, d.get().versionId());
+        assertTrue(d.get().launchable());
+        assertEquals(f.versions.resolve(id).resolve(id + ".json"), d.get().versionJson());
+
+        // 当前实例是 26.4.1 时不应误用 26.4 的 root 整合包版本
+        assertTrue(LoaderDetector.detect(ctx, "26.4.1", s -> { }).isEmpty());
+    }
+
+    @Test
+    void fclModeAllowsLwjglFilteredByFcl() throws Exception {
+        LauncherFixture f = LauncherFixture.create(root);
+        String id = "[26.4] Rapid Optimization";
+        String fabricPath = "net/fabricmc/fabric-loader/0.20.1/fabric-loader-0.20.1.jar";
+        String fabricSha = f.addLibrary(fabricPath, "fabric-loader");
+        f.addVersionJar(id, "client-jar");
+        Map<String, Object> gamePatch = new LinkedHashMap<>();
+        gamePatch.put("id", "game");
+        gamePatch.put("version", "26.4");
+        Map<String, Object> v = LauncherFixture.versionJson(id, null,
+                "net.fabricmc.loader.impl.launch.knot.KnotClient",
+                List.of(LauncherFixture.library("net.fabricmc:fabric-loader:0.20.1", fabricPath, fabricSha),
+                        LauncherFixture.library("org.lwjgl:lwjgl:3.4.3-mojang",
+                                "org/lwjgl/lwjgl/3.4.3-mojang/lwjgl-3.4.3-mojang.jar", null)));
+        v.put("jar", id);
+        v.put("patches", List.of(gamePatch));
+        f.writeVersion(id, v);
+
+        LauncherLocator.Context ctx = LauncherLocator.locate(f.gameDir);
+        // 普通启动器：lwjgl 库必须真实存在
+        List<String> logs = new ArrayList<>();
+        assertTrue(LoaderDetector.detect(ctx, "26.4", logs::add, false).isEmpty());
+        assertTrue(logs.stream().anyMatch(l -> l.contains("缺少原版库 org.lwjgl:lwjgl")));
+        // FCL 会过滤 org.lwjgl 并改用自带 LWJGL，库目录中没有官方 lwjgl 属正常
+        Optional<LoaderDetector.DetectedLoader> d = LoaderDetector.detect(ctx, "26.4", s -> { }, true);
+        assertTrue(d.isPresent());
+        assertEquals(LoaderType.FABRIC, d.get().loader());
+        assertEquals("0.20.1", d.get().loaderVersion());
+        assertEquals("26.4", d.get().mcVersion());
+    }
+
+    @Test
     void prismMmcPackDetection() throws Exception {
         Path prismRoot = root.resolve("prism");
         Path instance = prismRoot.resolve("instances").resolve("myinst");

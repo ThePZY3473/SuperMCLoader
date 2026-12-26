@@ -50,6 +50,15 @@ public final class LoaderDetector {
 
     public static Optional<DetectedLoader> detect(LauncherLocator.Context ctx, String expectedMcVersion,
                                                   Consumer<String> log) {
+        return detect(ctx, expectedMcVersion, log, ProcessLauncher.isMioWrappedParent());
+    }
+
+    /**
+     * 包级重载：fclCompat=true 时按 FCL 的 LibFilter 行为放宽运行时由 FCL 提供的库
+     * （自带 LWJGL、jinput/twitch 平台库、父 classpath 中的替换版本），其余仍严格校验。
+     */
+    static Optional<DetectedLoader> detect(LauncherLocator.Context ctx, String expectedMcVersion,
+                                           Consumer<String> log, boolean fclCompat) {
         String expected = expectedMcVersion == null || expectedMcVersion.isBlank() ? null : expectedMcVersion.trim();
         if (expected != null && !SUPPORTED_MC.contains(expected)) {
             log.accept("当前实例 Minecraft 版本 " + expected + " 不在支持范围 " + SUPPORTED_MC + " 内，仍按该版本严格匹配");
@@ -90,28 +99,29 @@ public final class LoaderDetector {
                 try {
                     VersionConfig config = VersionConfig.load(json);
                     VersionConfig.ResolvedVersion resolved = config.resolve(versionsDir);
-                    String base = resolved.baseVersion;
+                    // mcVersion：标准继承版本为基础版本 id；FCL/PCL 导出的 root 整合包版本从 patches 推断
+                    String mc = resolved.mcVersion;
                     if (expected != null) {
-                        if (!base.equals(expected)) {
+                        if (!expected.equals(mc)) {
                             continue;
                         }
-                    } else if (!SUPPORTED_MC.contains(base)) {
+                    } else if (!SUPPORTED_MC.contains(mc)) {
                         continue;
                     }
                     VersionConfig.LoaderInfo info = resolved.loaderInfo();
                     if (info == null) {
                         continue;
                     }
-                    String invalid = validate(resolved, ctx.librariesDirs);
+                    String invalid = validate(resolved, ctx.librariesDirs, fclCompat);
                     if (invalid != null) {
                         log.accept("候选 " + id + "（" + info.loader().displayName() + "）未通过严格校验: " + invalid);
                         continue;
                     }
-                    DetectedLoader dl = new DetectedLoader(info.loader(), id, json, base, info.version());
+                    DetectedLoader dl = new DetectedLoader(info.loader(), id, json, mc, info.version());
                     boolean preferred = profileVersionIds.contains(id);
                     candidates.add(new Candidate(dl, preferred));
                     log.accept("候选 " + id + "：加载器=" + info.loader().displayName()
-                            + "，MC=" + base + "，版本=" + info.version()
+                            + "，MC=" + mc + "，版本=" + info.version()
                             + "，校验通过" + (preferred ? "，且在 lastVersionId 中" : ""));
                 } catch (IOException | RuntimeException e) {
                     log.accept("解析候选 " + id + " 失败: " + e.getMessage());
@@ -143,7 +153,8 @@ public final class LoaderDetector {
     // ------------------------------------------------------------------
 
     /** 返回 null 表示通过，否则返回失败原因。 */
-    private static String validate(VersionConfig.ResolvedVersion resolved, List<Path> librariesDirs) {
+    private static String validate(VersionConfig.ResolvedVersion resolved, List<Path> librariesDirs,
+                                   boolean fclCompat) {
         Path baseJar = resolved.baseClientJar();
         if (!Files.isRegularFile(baseJar)) {
             return "缺少基础客户端 jar " + baseJar;
@@ -161,6 +172,9 @@ public final class LoaderDetector {
                 }
                 Path file = findLibrary(lib.path(), librariesDirs);
                 if (file == null) {
+                    if (fclCompat && runtimeProvidesLibrary(lib.name())) {
+                        continue; // 例如 FCL 过滤掉版本 json 中的 org.lwjgl，改用自带 LWJGL
+                    }
                     return "缺少加载器库 " + lib.name() + "（" + lib.path() + "）";
                 }
                 if (lib.sha1() != null && !lib.sha1().isBlank()) {
@@ -180,11 +194,27 @@ public final class LoaderDetector {
             if (!Rules.allows(lib.rules())) {
                 continue;
             }
-            if (findLibrary(lib.path(), librariesDirs) == null) {
-                return "缺少原版库 " + lib.name();
+            if (findLibrary(lib.path(), librariesDirs) != null) {
+                continue;
             }
+            if (fclCompat && runtimeProvidesLibrary(lib.name())) {
+                continue;
+            }
+            return "缺少原版库 " + lib.name();
         }
         return null;
+    }
+
+    /** FCL 启动前会过滤/替换部分库并由运行时提供；仅在 FCL 兼容模式下调用。 */
+    private static boolean runtimeProvidesLibrary(String name) {
+        if (name == null) {
+            return false;
+        }
+        if (name.contains("org.lwjgl") || name.contains("jinput-platform") || name.contains("twitch-platform")) {
+            return true;
+        }
+        String artifact = ProcessLauncher.libraryArtifact(name);
+        return ProcessLauncher.parentClasspathProvides(artifact);
     }
 
     private static Path findLibrary(String relativePath, List<Path> librariesDirs) {

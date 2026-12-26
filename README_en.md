@@ -18,9 +18,9 @@ See [docs/模组识别方式.md](docs/模组识别方式.md) for the full design
 
 ## Requirements
 
-- Minecraft Java Edition **26.4 or 26.4.1** (install the corresponding vanilla version with your launcher first so that `versions/`, `libraries/` and the client jar are complete).
+- Minecraft Java Edition **26.4 or 26.4.1** (install the corresponding vanilla version with your launcher first so that `versions/`, `libraries/` and the client jar are complete; if you use FCL and the instance only contains a modpack version with `patches` but no `versions/26.4` or `versions/26.4.1`, setup automatically completes the vanilla base version from that modpack version).
 - Java 25 (for running and building).
-- Launchers with the standard `versions/` and `libraries/` layout: the Official Launcher, HMCL, PCL2, etc. (Prism/MultiMC support is limited, see below).
+- Launchers with the standard `versions/` and `libraries/` layout: the Official Launcher, HMCL, PCL2, **FCL (Fold Craft Launcher)**, etc. (see below for FCL compatibility and the limited Prism/MultiMC support).
 
 ## Getting the Build Artifacts
 
@@ -44,6 +44,7 @@ java -jar supermc-setup.jar --game-dir "<instance directory>" --mc-version 26.4.
 - `--mc-version` accepts `26.4` or `26.4.1` (default `26.4.1`).
 - The tool copies `supermc-launcher-1.0.0.jar` and `supermc-agent-1.0.0.jar` into `<libraries>/com/cutepzy/supermc/`, and creates `SuperMCLoader-<mcVersion>/SuperMCLoader-<mcVersion>.json` under `<versions>/`.
 - If the auto-detected directories are wrong, pass `--launcher-root <launcher root>`, `--versions-dir <versions dir>` or `--libraries-dir <libraries dir>`. If the launcher/agent jars are not next to the setup jar, use `--launcher-jar` and `--agent-jar`.
+- **FCL / modpack instances**: FCL ignores `SuperMCLoader-<mcVersion>` when the `versions/<mcVersion>` referenced by `inheritsFrom` does not exist (its log says `inherits from a nonexistent version`). In such a layout, setup scans the instance for self-contained modpack versions with `patches` (e.g. `[26.4] Rapid Optimization`), extracts the clean vanilla version configuration from the `game` patch into `versions/<mcVersion>/<mcVersion>.json`, and reuses the client jar in the modpack version directory as `versions/<mcVersion>/<mcVersion>.jar` after checking it against the official `downloads.client.sha1`. Existing vanilla base versions are never overwritten. If neither a base version nor a modpack version to complete it from exists, setup prints a warning; install the vanilla version with your launcher first and run setup again.
 
 Afterwards, the launcher's version list will contain `SuperMCLoader-26.4.1` (or `SuperMCLoader-26.4`).
 
@@ -73,6 +74,7 @@ After installation you do not need to create another SuperMCLoader entry for the
 - Multiple loaders installed: the candidate pointed to by `lastVersionId` in `launcher_profiles.json` is preferred; otherwise the newest matching version is used.
 - No loader installed: the vanilla game is launched.
 - If the launcher directories are not detected automatically, configure `.superloader/config.json` (see above).
+- **FCL (Fold Craft Launcher)**: FCL launches the game through `mio.Wrapper` and, before launch, filters libraries such as `org.lwjgl` from the version JSON and substitutes its own bundled LWJGL/runtime. When SuperMCLoader detects a `mio.Wrapper` parent process it automatically enables FCL compatibility mode: platform properties, agents and the parent `classpath` entries injected by FCL are inherited, and the target loader main class is launched wrapped by `mio.Wrapper`. Strict loader validation also follows FCL's library filter when recognising the bundled LWJGL. Modpack versions imported by FCL (e.g. `[26.4] Rapid Optimization`, self-contained with `patches` and no `inheritsFrom`) are detected and delegated like regular loader versions. Note: if FCL enables version isolation for that modpack version, its `mods/` and `config/` live in that version folder, whereas the `SuperMCLoader-<mcVersion>` entry is not isolated by default (it uses the `mods/` and `config/` under `.minecraft/`); adjust the per-version settings in FCL if needed.
 - **Prism / MultiMC**: SuperMCLoader can read `instances/<instance>/mmc-pack.json` to identify components and show mods in the menu, but Prism does not create a standard `versions/<id>/<id>.json`, so delegated launching of its loaders is not available by default (the vanilla game will be launched and the reason will be logged). For full support, use a launcher with the standard `versions/libraries` layout, or see [docs/模组识别方式.md](docs/模组识别方式.md).
 
 ### 3. Launching & Mod Management
