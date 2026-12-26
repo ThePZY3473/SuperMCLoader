@@ -1,0 +1,12 @@
+.gradle/
+build/
+*/build/
+*.class
+*.log
+.idea/
+*.iml
+.vscode/
+# 编译时下载的 Minecraft 客户端（CI 临时下载，不入库）
+agent/libs/*.jar
+# 参考用的上游仓库（只克隆到工作区参考目录时存在）
+ModMenu/

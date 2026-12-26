@@ -1,0 +1,21 @@
+plugins {
+    java
+}
+
+dependencies {
+    implementation(project(":core"))
+}
+
+tasks.jar {
+    archiveBaseName.set("supermc-setup")
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA", "module-info.class")
+    from({
+        configurations.runtimeClasspath.get()
+            .filter { it.name.endsWith(".jar") }
+            .map { zipTree(it) }
+    })
+    manifest {
+        attributes(mapOf("Main-Class" to "com.cutepzy.supermc.setup.SetupMain"))
+    }
+}
