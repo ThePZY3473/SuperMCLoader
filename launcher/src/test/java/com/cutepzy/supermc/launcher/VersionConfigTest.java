@@ -20,7 +20,7 @@ class VersionConfigTest {
                 VersionConfig.mavenPath("net.fabricmc:fabric-loader:0.20.1"));
         assertEquals("net/minecraftforge/forge/1.0/forge-1.0-universal.jar",
                 VersionConfig.mavenPath("net.minecraftforge:forge:1.0:universal"));
-        assertEquals("a/b/c/c-1.0.zip", VersionConfig.mavenPath("a.b:c:1.0@zip"));
+        assertEquals("a/b/c/1.0/c-1.0.zip", VersionConfig.mavenPath("a.b:c:1.0@zip"));
     }
 
     @Test

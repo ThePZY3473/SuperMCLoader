@@ -35,7 +35,8 @@ class ModOrganizerTest {
 
         ModOrganizer.Report first = ModOrganizer.prepare(gameDir, Set.of(LoaderType.FABRIC), "26.4.1");
         assertTrue(Files.isRegularFile(mods().resolve("fabric.jar")));
-        assertFalse(Files.exists(fabric));
+        assertTrue(Files.isRegularFile(fabric));
+        assertFalse(Files.exists(mods().resolve("Fabric/fabric.jar.supermod")));
         assertTrue(Files.isRegularFile(mods().resolve("Forge/forge.jar.supermod")));
         assertTrue(Files.isRegularFile(mods().resolve("Unknown/mixed.jar.supermod")));
         assertTrue(Files.isRegularFile(mods().resolve("Unknown/unknown.jar.supermod")));
