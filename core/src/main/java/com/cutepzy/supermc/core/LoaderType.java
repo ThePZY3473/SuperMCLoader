@@ -62,6 +62,6 @@ public enum LoaderType {
     }
 
     public static List<String> directoryNames() {
-        return Arrays.stream(directoryOrder()).map(LoaderType::directoryName).toList();
+        return directoryOrder().stream().map(LoaderType::directoryName).toList();
     }
 }
