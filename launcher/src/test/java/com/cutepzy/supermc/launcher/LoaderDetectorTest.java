@@ -199,6 +199,37 @@ class LoaderDetectorTest {
     }
 
     @Test
+    void fclModeAllowsPlatformNativeClassifiersMissing() throws Exception {
+        LauncherFixture f = LauncherFixture.create(root);
+        String id = "[26.4] Rapid Optimization";
+        String fabricPath = "net/fabricmc/fabric-loader/0.20.1/fabric-loader-0.20.1.jar";
+        String fabricSha = f.addLibrary(fabricPath, "fabric-loader");
+        f.addVersionJar(id, "client-jar");
+        Map<String, Object> gamePatch = new LinkedHashMap<>();
+        gamePatch.put("id", "game");
+        gamePatch.put("version", "26.4");
+        Map<String, Object> v = LauncherFixture.versionJson(id, null,
+                "net.fabricmc.loader.impl.launch.knot.KnotClient",
+                List.of(LauncherFixture.library("net.fabricmc:fabric-loader:0.20.1", fabricPath, fabricSha),
+                        LauncherFixture.library("io.netty:netty-transport-native-epoll:4.2.19.Final:linux-aarch_64",
+                                "io/netty/netty-transport-native-epoll/4.2.19.Final/netty-transport-native-epoll-4.2.19.Final-linux-aarch_64.jar", null),
+                        LauncherFixture.library("com.mojang:jtracy:1.14.42:natives-linux",
+                                "com/mojang/jtracy/1.14.42/jtracy-1.14.42-natives-linux.jar", null)));
+        v.put("jar", id);
+        v.put("patches", List.of(gamePatch));
+        f.writeVersion(id, v);
+
+        LauncherLocator.Context ctx = LauncherLocator.locate(f.gameDir);
+        List<String> logs = new ArrayList<>();
+        assertTrue(LoaderDetector.detect(ctx, "26.4", logs::add, false).isEmpty());
+        assertTrue(logs.stream().anyMatch(l -> l.contains("缺少原版库 io.netty:netty-transport-native-epoll")));
+        // FCL 不提供平台原生分类器库（Android 上 Netty 回退 NIO），FCL 模式下应放行
+        Optional<LoaderDetector.DetectedLoader> d = LoaderDetector.detect(ctx, "26.4", s -> { }, true);
+        assertTrue(d.isPresent());
+        assertEquals(LoaderType.FABRIC, d.get().loader());
+    }
+
+    @Test
     void prismMmcPackDetection() throws Exception {
         Path prismRoot = root.resolve("prism");
         Path instance = prismRoot.resolve("instances").resolve("myinst");

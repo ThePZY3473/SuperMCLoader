@@ -105,6 +105,14 @@ public final class SuperMcMain {
             String loaderLabel = delegating
                     ? launchable.loader().displayName() + " " + launchable.loaderVersion()
                     : "Vanilla";
+            if (ProcessLauncher.isMioWrappedParent()) {
+                // FCL 在 Android 上通过 JLI_Launch 在应用进程内运行 JVM，应用私有目录中的 java 二进制
+                // 因 SELinux/exec 限制无法再次启动子进程（Permission denied）。改为在当前 JVM 中直接调用
+                // 目标主类；入口版本（setup 时已继承加载器版本）的库由 FCL 放入了当前 classpath。
+                int code = launchInCurrentJvm(target, gameDir, argList, loaderLabel, agentJar, log);
+                log.info("游戏退出码: " + code);
+                return code;
+            }
             List<String> command = ProcessLauncher.buildCommand(target, ctx.librariesDirs, gameDir, argList,
                     agentJar, loaderLabel, log::info);
             int code = ProcessLauncher.launch(command, gameDir, log::info);
@@ -116,6 +124,55 @@ public final class SuperMcMain {
             return 130;
         } catch (Throwable t) {
             System.err.println("SuperMCLoader 启动失败: " + t);
+            t.printStackTrace();
+            return 1;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 同 JVM 启动（FCL）
+    // ------------------------------------------------------------------
+
+    private static int launchInCurrentJvm(VersionConfig.ResolvedVersion target, Path gameDir,
+                                          List<String> originalArgs, String loaderLabel,
+                                          Path agentJar, RunLog log) {
+        System.setProperty("supermc.gameDir", gameDir.toAbsolutePath().toString());
+        if (target.mcVersion != null && !target.mcVersion.isBlank()) {
+            System.setProperty("supermc.mcVersion", target.mcVersion);
+        }
+        System.setProperty("supermc.loader", loaderLabel);
+        System.setProperty("supermc.launcherVersion", VERSION);
+        if (agentJar != null) {
+            System.setProperty("supermc.agentJar", agentJar.toAbsolutePath().toString());
+        }
+
+        String mainClass = target.mainClass;
+        if (mainClass == null || mainClass.isBlank()) {
+            mainClass = "net.minecraft.client.main.Main";
+        }
+        List<String> gameArgs = new ArrayList<>(originalArgs);
+        int versionIndex = gameArgs.indexOf("--version");
+        if (versionIndex >= 0 && versionIndex + 1 < gameArgs.size()) {
+            gameArgs.set(versionIndex + 1, target.topId);
+        } else {
+            gameArgs.add("--version");
+            gameArgs.add(target.topId);
+        }
+
+        log.info("FCL 环境：在当前 JVM 内直接启动 " + mainClass + "（不创建子进程）");
+        try {
+            Class<?> main = Class.forName(mainClass, true, SuperMcMain.class.getClassLoader());
+            var method = main.getMethod("main", String[].class);
+            method.setAccessible(true);
+            method.invoke(null, (Object) gameArgs.toArray(new String[0]));
+            return 0;
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            log.info("目标主类异常退出: " + cause);
+            cause.printStackTrace();
+            return 1;
+        } catch (Throwable t) {
+            log.info("在当前 JVM 中启动失败: " + t);
             t.printStackTrace();
             return 1;
         }

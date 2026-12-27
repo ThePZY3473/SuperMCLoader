@@ -213,8 +213,30 @@ public final class LoaderDetector {
         if (name.contains("org.lwjgl") || name.contains("jinput-platform") || name.contains("twitch-platform")) {
             return true;
         }
+        // FCL 不会下载/提供平台原生分类器库（如 netty epoll 的 linux-aarch_64、jtracy 的 natives-linux），
+        // 其 getClasspath 也会跳过缺失文件；Netty 等在 Android 上会回退到 NIO。
+        if (isPlatformNativeClassifier(name)) {
+            return true;
+        }
         String artifact = ProcessLauncher.libraryArtifact(name);
         return ProcessLauncher.parentClasspathProvides(artifact);
+    }
+
+    /** 是否为带平台原生分类器的库坐标，例如 io.netty:netty-transport-native-epoll:4.2.19.Final:linux-aarch_64。 */
+    private static boolean isPlatformNativeClassifier(String name) {
+        String n = name;
+        int at = n.indexOf('@');
+        if (at >= 0) {
+            n = n.substring(0, at);
+        }
+        String[] parts = n.split(":");
+        if (parts.length < 4) {
+            return false;
+        }
+        String classifier = parts[3].toLowerCase(java.util.Locale.ROOT);
+        return classifier.startsWith("natives-") || classifier.startsWith("linux-")
+                || classifier.startsWith("windows-") || classifier.startsWith("osx-")
+                || classifier.startsWith("macos-");
     }
 
     private static Path findLibrary(String relativePath, List<Path> librariesDirs) {

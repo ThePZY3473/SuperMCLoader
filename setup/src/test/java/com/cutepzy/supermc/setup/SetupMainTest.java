@@ -134,17 +134,27 @@ class SetupMainTest {
         assertTrue(Files.isRegularFile(baseJar));
         assertEquals("client-26.4-jar", Files.readString(baseJar));
 
-        // 入口版本保持 inheritsFrom 26.4，FCL 能解析到基础版本
+        // 入口版本继承已安装的加载器 root 版本，使 FCL 的 classpath 包含加载器库；jar 仍指向基础版本 26.4
         Path entryJson = f.versions.resolve("SuperMCLoader-26.4/SuperMCLoader-26.4.json");
         assertTrue(Files.isRegularFile(entryJson));
         Map<String, Object> entry = MiniJson.asMap(MiniJson.parse(Files.readString(entryJson, StandardCharsets.UTF_8)));
         assertEquals("SuperMCLoader-26.4", MiniJson.str(entry, "id", null));
-        assertEquals("26.4", MiniJson.str(entry, "inheritsFrom", null));
+        assertEquals("[26.4] Rapid Optimization", MiniJson.str(entry, "inheritsFrom", null));
         assertEquals("26.4", MiniJson.str(entry, "jar", null));
         assertEquals("com.cutepzy.supermc.launcher.SuperMcMain", MiniJson.str(entry, "mainClass", null));
         assertEquals("2026-12-08T17:55:40+08:00", MiniJson.str(entry, "releaseTime", null));
         assertTrue(Files.isRegularFile(f.libraries.resolve("com/cutepzy/supermc/supermc-launcher-1.0.0.jar")));
         assertTrue(Files.isRegularFile(f.libraries.resolve("com/cutepzy/supermc/supermc-agent-1.0.0.jar")));
+
+        // FCL 无法创建子 JVM，入口需通过 -javaagent 在启动早期挂载菜单 agent，并携带 SuperMC 系统属性
+        Map<String, Object> arguments = MiniJson.obj(entry, "arguments");
+        assertNotNull(arguments);
+        List<Object> jvmArgs = MiniJson.asList(arguments.get("jvm"));
+        assertNotNull(jvmArgs);
+        String agentArg = jvmArgs.stream().map(String::valueOf).filter(s -> s.startsWith("-javaagent:")).findFirst().orElse("");
+        assertTrue(agentArg.endsWith("supermc-agent-1.0.0.jar"));
+        assertTrue(jvmArgs.contains("-Dsupermc.mcVersion=26.4"));
+        assertTrue(jvmArgs.stream().map(String::valueOf).anyMatch(s -> s.startsWith("-Dsupermc.gameDir=")));
         // FCL 会丢弃 url 为空的 LibraryDownloadInfo，因此 artifact.url 必须非空
         Map<String, Object> launcherLib = MiniJson.asMap(MiniJson.asList(entry.get("libraries")).get(0));
         Map<String, Object> artifact = MiniJson.asMap(MiniJson.asMap(launcherLib.get("downloads")).get("artifact"));
@@ -183,6 +193,42 @@ class SetupMainTest {
         assertEquals(0, runSetup(f, "26.4"));
 
         assertFalse(Files.exists(f.versions.resolve("26.4/26.4.json")));
-        assertTrue(Files.isRegularFile(f.versions.resolve("SuperMCLoader-26.4/SuperMCLoader-26.4.json")));
+        Path entryJson = f.versions.resolve("SuperMCLoader-26.4/SuperMCLoader-26.4.json");
+        assertTrue(Files.isRegularFile(entryJson));
+        Map<String, Object> entry = MiniJson.asMap(MiniJson.parse(Files.readString(entryJson, StandardCharsets.UTF_8)));
+        assertEquals("26.4", MiniJson.str(entry, "inheritsFrom", null));
+    }
+
+    @Test
+    void inheritsStandardFabricLoaderVersion() throws Exception {
+        Fixture f = fixture();
+        Path baseDir = f.versions.resolve("26.4");
+        Files.createDirectories(baseDir);
+        Map<String, Object> base = new LinkedHashMap<>();
+        base.put("id", "26.4");
+        base.put("jar", "26.4");
+        base.put("mainClass", "net.minecraft.client.main.Main");
+        base.put("libraries", new ArrayList<Object>());
+        Files.writeString(baseDir.resolve("26.4.json"), MiniJson.stringify(base, true), StandardCharsets.UTF_8);
+        Files.writeString(baseDir.resolve("26.4.jar"), "client");
+
+        String fabricId = "fabric-loader-0.20.1-26.4";
+        Path fabricDir = f.versions.resolve(fabricId);
+        Files.createDirectories(fabricDir);
+        Map<String, Object> fabric = new LinkedHashMap<>();
+        fabric.put("id", fabricId);
+        fabric.put("inheritsFrom", "26.4");
+        fabric.put("jar", "26.4");
+        fabric.put("mainClass", "net.fabricmc.loader.impl.launch.knot.KnotClient");
+        fabric.put("libraries", new ArrayList<Object>(List.of(
+                lib("net.fabricmc:fabric-loader:0.20.1", "net/fabricmc/fabric-loader/0.20.1/fabric-loader-0.20.1.jar"))));
+        Files.writeString(fabricDir.resolve(fabricId + ".json"), MiniJson.stringify(fabric, true), StandardCharsets.UTF_8);
+
+        assertEquals(0, runSetup(f, "26.4"));
+
+        Map<String, Object> entry = MiniJson.asMap(MiniJson.parse(Files.readString(
+                f.versions.resolve("SuperMCLoader-26.4/SuperMCLoader-26.4.json"), StandardCharsets.UTF_8)));
+        assertEquals(fabricId, MiniJson.str(entry, "inheritsFrom", null));
+        assertEquals("26.4", MiniJson.str(entry, "jar", null));
     }
 }

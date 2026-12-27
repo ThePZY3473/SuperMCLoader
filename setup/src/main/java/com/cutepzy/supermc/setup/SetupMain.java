@@ -95,6 +95,11 @@ public final class SetupMain {
         Path versionDir = versionsDir.resolve(versionId);
         Files.createDirectories(versionDir);
 
+        // FCL 只能把入口版本及其继承版本声明的库放进 classpath，且无法在 Android 上通过 ProcessBuilder
+        // 创建第二个 JVM。让入口继承已安装的加载器版本（例如带 patches 的整合包 root 版本），
+        // FCL 就会把原版与加载器库都放到当前 JVM 的 classpath 中，由包装器在当前 JVM 内直接调用加载器主类。
+        String loaderParent = findLoaderParent(versionsDir, gameDir, mcVersion);
+
         Map<String, Object> artifact = new LinkedHashMap<>();
         artifact.put("path", LAUNCHER_GROUP_PATH + "/supermc-launcher-" + VERSION + ".jar");
         artifact.put("sha1", HashUtil.sha1(launcherTarget));
@@ -126,13 +131,23 @@ public final class SetupMain {
 
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("id", versionId);
-        root.put("inheritsFrom", mcVersion);
+        root.put("inheritsFrom", loaderParent == null ? mcVersion : loaderParent);
         root.put("jar", mcVersion);
         root.put("type", entryType == null || entryType.isBlank() ? "release" : entryType);
         root.put("time", entryTime);
         root.put("releaseTime", entryReleaseTime);
         root.put("mainClass", "com.cutepzy.supermc.launcher.SuperMcMain");
         root.put("libraries", List.of(library));
+
+        // 提前把 agent 挂到入口 JVM：FCL 无法创建子 JVM，同 JVM 启动时需要在游戏类加载前注册 TitleScreen 转换器。
+        Map<String, Object> arguments = new LinkedHashMap<>();
+        List<Object> jvmArgs = new ArrayList<>();
+        jvmArgs.add("-javaagent:" + agentTarget.toAbsolutePath());
+        jvmArgs.add("-Dsupermc.mcVersion=" + mcVersion);
+        jvmArgs.add("-Dsupermc.gameDir=" + versionDir.toAbsolutePath());
+        jvmArgs.add("-Dsupermc.agentJar=" + agentTarget.toAbsolutePath());
+        arguments.put("jvm", jvmArgs);
+        root.put("arguments", arguments);
         root.put("supermc", supermc);
 
         Path versionJson = versionDir.resolve(versionId + ".json");
@@ -144,6 +159,9 @@ public final class SetupMain {
         System.out.println("  启动器库: " + launcherTarget);
         System.out.println("  Agent  : " + agentTarget);
         System.out.println("  基础版本: " + mcVersion);
+        if (loaderParent != null) {
+            System.out.println("  继承加载器版本: " + loaderParent + "（使启动器 classpath 包含加载器库）");
+        }
         if (baseResult.createdJson) {
             System.out.println("  已从整合包版本 \"" + baseResult.sourceVersionId + "\" 的 game patch 补全原版基础版本配置: "
                     + versionsDir.resolve(mcVersion).resolve(mcVersion + ".json"));
@@ -159,6 +177,205 @@ public final class SetupMain {
         System.out.println("安装 Forge / NeoForge / Fabric 后，再次选择该入口启动即可自动检测并委托给对应加载器；");
         System.out.println("只启动原版或其他版本时，SuperMCLoader 不参与。");
         return 0;
+    }
+
+    // ------------------------------------------------------------------
+    // 加载器父版本选择（让 FCL 等启动器的 classpath 包含加载器库）
+    // ------------------------------------------------------------------
+
+    private record LoaderParentCandidate(String id, boolean preferred) {
+    }
+
+    /**
+     * 在 versions/* 中寻找可作为入口 inheritsFrom 的加载器版本：
+     * 支持带 patches 的自包含 root 集成包版本，以及继承当前原版版本的标准加载器安装版本。
+     * 优先 launcher_profiles.json 的 lastVersionId，其次版本号较新的。
+     */
+    private static String findLoaderParent(Path versionsDir, Path gameDir, String mcVersion) {
+        if (!Files.isDirectory(versionsDir)) {
+            return null;
+        }
+        Set<String> preferredIds = readPreferredVersionIds(gameDir, versionsDir);
+        List<LoaderParentCandidate> candidates = new ArrayList<>();
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(versionsDir)) {
+            for (Path dir : ds) {
+                if (!Files.isDirectory(dir)) {
+                    continue;
+                }
+                String id = dir.getFileName().toString();
+                if (id.equals(mcVersion) || id.startsWith("SuperMCLoader")) {
+                    continue;
+                }
+                Path json = dir.resolve(id + ".json");
+                if (!Files.isRegularFile(json)) {
+                    continue;
+                }
+                Map<String, Object> raw = readJsonOrNull(json);
+                if (raw == null) {
+                    continue;
+                }
+                if (isLoaderVersionFor(raw, versionsDir, mcVersion)) {
+                    candidates.add(new LoaderParentCandidate(id, preferredIds.contains(id)));
+                }
+            }
+        } catch (IOException e) {
+            return null;
+        }
+        if (candidates.isEmpty()) {
+            return null;
+        }
+        candidates.sort((a, b) -> {
+            if (a.preferred != b.preferred) {
+                return a.preferred ? -1 : 1;
+            }
+            return -compareVersionIds(a.id, b.id);
+        });
+        return candidates.get(0).id;
+    }
+
+    private static boolean isLoaderVersionFor(Map<String, Object> raw, Path versionsDir, String mcVersion) {
+        List<Object> patches = MiniJson.asList(raw.get("patches"));
+        if (patches != null && !patches.isEmpty()) {
+            if (findGamePatch(raw, mcVersion) == null) {
+                return false;
+            }
+            for (Object o : patches) {
+                Map<String, Object> patch = MiniJson.asMap(o);
+                if (patch == null) {
+                    continue;
+                }
+                String pid = MiniJson.str(patch, "id", "").toLowerCase(java.util.Locale.ROOT);
+                String pmain = MiniJson.str(patch, "mainClass", "");
+                if (isLoaderId(pid) || isLoaderMainClass(pmain)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (!isLoaderMainClass(MiniJson.str(raw, "mainClass", ""))) {
+            return false;
+        }
+        Set<String> seen = new java.util.HashSet<>();
+        String cur = MiniJson.str(raw, "inheritsFrom", null);
+        while (cur != null && !cur.isBlank() && seen.add(cur)) {
+            if (cur.equals(mcVersion)) {
+                return true;
+            }
+            Path parent = versionsDir.resolve(cur).resolve(cur + ".json");
+            if (!Files.isRegularFile(parent)) {
+                return false;
+            }
+            Map<String, Object> praw = readJsonOrNull(parent);
+            if (praw == null) {
+                return false;
+            }
+            if (findGamePatch(praw, mcVersion) != null) {
+                return true;
+            }
+            cur = MiniJson.str(praw, "inheritsFrom", null);
+        }
+        return false;
+    }
+
+    private static boolean isLoaderId(String id) {
+        return id.contains("fabric") || id.contains("quilt") || id.contains("forge") || id.contains("neoforge");
+    }
+
+    private static boolean isLoaderMainClass(String mainClass) {
+        if (mainClass == null || mainClass.isBlank()) {
+            return false;
+        }
+        String m = mainClass.toLowerCase(java.util.Locale.ROOT);
+        return m.contains("fabricmc") || m.contains("quiltmc") || m.contains("cpw.mods")
+                || m.contains("minecraftforge") || m.contains("neoforged") || m.contains("launchwrapper");
+    }
+
+    private static Set<String> readPreferredVersionIds(Path gameDir, Path versionsDir) {
+        Set<String> ids = new java.util.LinkedHashSet<>();
+        Path parent = versionsDir.getParent();
+        Path[] files = new Path[]{
+                gameDir.resolve("launcher_profiles.json"),
+                parent == null ? null : parent.resolve("launcher_profiles.json")
+        };
+        for (Path file : files) {
+            if (file == null || !Files.isRegularFile(file)) {
+                continue;
+            }
+            Map<String, Object> root = readJsonOrNull(file);
+            Map<String, Object> profiles = root == null ? null : MiniJson.obj(root, "profiles");
+            if (profiles == null) {
+                continue;
+            }
+            for (Object value : profiles.values()) {
+                Map<String, Object> profile = MiniJson.asMap(value);
+                if (profile == null) {
+                    continue;
+                }
+                String last = MiniJson.str(profile, "lastVersionId", null);
+                if (last != null && !last.isBlank()) {
+                    ids.add(last);
+                }
+            }
+        }
+        return ids;
+    }
+
+    private static int compareVersionIds(String a, String b) {
+        if (a == null) {
+            return b == null ? 0 : -1;
+        }
+        if (b == null) {
+            return 1;
+        }
+        int i = 0;
+        int j = 0;
+        while (i < a.length() && j < b.length()) {
+            char ca = a.charAt(i);
+            char cb = b.charAt(j);
+            boolean da = Character.isDigit(ca);
+            boolean db = Character.isDigit(cb);
+            if (da && db) {
+                int si = i;
+                while (i < a.length() && Character.isDigit(a.charAt(i))) {
+                    i++;
+                }
+                int sj = j;
+                while (j < b.length() && Character.isDigit(b.charAt(j))) {
+                    j++;
+                }
+                String na = stripLeadingZeros(a.substring(si, i));
+                String nb = stripLeadingZeros(b.substring(sj, j));
+                if (na.length() != nb.length()) {
+                    return Integer.compare(na.length(), nb.length());
+                }
+                int c = na.compareTo(nb);
+                if (c != 0) {
+                    return c;
+                }
+            } else {
+                int si = i;
+                while (i < a.length() && !Character.isDigit(a.charAt(i))) {
+                    i++;
+                }
+                int sj = j;
+                while (j < b.length() && !Character.isDigit(b.charAt(j))) {
+                    j++;
+                }
+                int c = a.substring(si, i).compareToIgnoreCase(b.substring(sj, j));
+                if (c != 0) {
+                    return c;
+                }
+            }
+        }
+        return Integer.compare(a.length() - i, b.length() - j);
+    }
+
+    private static String stripLeadingZeros(String s) {
+        int k = 0;
+        while (k < s.length() - 1 && s.charAt(k) == '0') {
+            k++;
+        }
+        return s.substring(k);
     }
 
     // ------------------------------------------------------------------
