@@ -129,25 +129,126 @@ public final class SetupMain {
             entryReleaseTime = entryTime;
         }
 
-        Map<String, Object> root = new LinkedHashMap<>();
-        root.put("id", versionId);
-        root.put("inheritsFrom", loaderParent == null ? mcVersion : loaderParent);
-        root.put("jar", mcVersion);
-        root.put("type", entryType == null || entryType.isBlank() ? "release" : entryType);
-        root.put("time", entryTime);
-        root.put("releaseTime", entryReleaseTime);
-        root.put("mainClass", "com.cutepzy.supermc.launcher.SuperMcMain");
-        root.put("libraries", List.of(library));
+        Map<String, Object> loaderParentRaw = loaderParent == null ? null
+                : readJsonOrNull(versionsDir.resolve(loaderParent).resolve(loaderParent + ".json"));
 
         // 提前把 agent 挂到入口 JVM：FCL 无法创建子 JVM，同 JVM 启动时需要在游戏类加载前注册 TitleScreen 转换器。
-        Map<String, Object> arguments = new LinkedHashMap<>();
         List<Object> jvmArgs = new ArrayList<>();
         jvmArgs.add("-javaagent:" + agentTarget.toAbsolutePath());
         jvmArgs.add("-Dsupermc.mcVersion=" + mcVersion);
         jvmArgs.add("-Dsupermc.gameDir=" + versionDir.toAbsolutePath());
         jvmArgs.add("-Dsupermc.agentJar=" + agentTarget.toAbsolutePath());
-        arguments.put("jvm", jvmArgs);
-        root.put("arguments", arguments);
+
+        // FCL 对 root=true 版本只按 patches 合并（顶层字段会被忽略），且 patches 自身不会递归解析 inheritsFrom。
+        // 因此入口生成自包含的 root+patches 版本：复用加载器版本的 patches，并追加最高优先级的 supermc patch，
+        // 保证主类最终为 SuperMcMain、classpath 同时包含原版库与加载器库、agent 参数得以保留。
+        Map<String, Object> supermcPatch = new LinkedHashMap<>();
+        supermcPatch.put("id", "supermc");
+        supermcPatch.put("priority", 100000);
+        supermcPatch.put("mainClass", "com.cutepzy.supermc.launcher.SuperMcMain");
+        supermcPatch.put("libraries", List.of(library));
+        Map<String, Object> patchArgs = new LinkedHashMap<>();
+        patchArgs.put("jvm", new ArrayList<>(jvmArgs));
+        supermcPatch.put("arguments", patchArgs);
+
+        List<Object> patches = new ArrayList<>();
+        Map<String, Object> root;
+        List<Object> parentPatches = loaderParentRaw == null ? null : MiniJson.asList(loaderParentRaw.get("patches"));
+        if (parentPatches != null && !parentPatches.isEmpty()) {
+            for (Object o : parentPatches) {
+                Map<String, Object> p = deepCopyMap(MiniJson.asMap(o));
+                if (p == null) {
+                    continue;
+                }
+                String pid = MiniJson.str(p, "id", "");
+                if (pid.equals("supermc") || pid.startsWith("resolved.")) {
+                    continue;
+                }
+                patches.add(p);
+            }
+            root = deepCopyMap(loaderParentRaw);
+            if (root == null) {
+                root = new LinkedHashMap<>();
+            }
+            if (baseRaw != null) {
+                for (String key : List.of("assetIndex", "assets", "downloads", "javaVersion", "logging",
+                        "minimumLauncherVersion", "complianceLevel")) {
+                    if (!root.containsKey(key) && baseRaw.containsKey(key)) {
+                        root.put(key, deepCopy(baseRaw.get(key)));
+                    }
+                }
+            }
+        } else {
+            // 父版本是标准加载器安装版本（或未找到加载器版本）：从原版基础版本 + 加载器版本构造 patches。
+            Map<String, Object> gamePatch = baseRaw == null ? null : deepCopyMap(baseRaw);
+            if (gamePatch != null) {
+                gamePatch.put("id", "game");
+                gamePatch.put("version", mcVersion);
+                gamePatch.put("priority", 0);
+                gamePatch.remove("inheritsFrom");
+                gamePatch.remove("jar");
+                patches.add(gamePatch);
+            }
+            root = gamePatch == null ? new LinkedHashMap<>() : deepCopyMap(gamePatch);
+            root.remove("version");
+            root.remove("priority");
+            if (loaderParentRaw != null) {
+                Map<String, Object> loaderPatch = deepCopyMap(loaderParentRaw);
+                if (loaderPatch != null) {
+                    loaderPatch.put("id", "loader");
+                    loaderPatch.put("priority", 30000);
+                    loaderPatch.remove("inheritsFrom");
+                    loaderPatch.remove("jar");
+                    loaderPatch.remove("patches");
+                    loaderPatch.remove("root");
+                    patches.add(loaderPatch);
+                    String loaderMain = MiniJson.str(loaderPatch, "mainClass", null);
+                    if (loaderMain != null && !loaderMain.isBlank()) {
+                        root.put("mainClass", loaderMain);
+                    }
+                    List<Object> mergedLibs = new ArrayList<>();
+                    addLibrariesUnique(mergedLibs, MiniJson.asList(root.get("libraries")));
+                    addLibrariesUnique(mergedLibs, MiniJson.asList(loaderPatch.get("libraries")));
+                    root.put("libraries", mergedLibs);
+                    Map<String, Object> mergedArgs = mergeArguments(MiniJson.obj(root, "arguments"),
+                            MiniJson.obj(loaderPatch, "arguments"));
+                    if (mergedArgs != null) {
+                        root.put("arguments", mergedArgs);
+                    }
+                }
+            }
+        }
+        patches.add(supermcPatch);
+
+        // 顶层字段供其他启动器及 FCL 界面展示：写入完整的库与参数，并把主类覆盖为 SuperMcMain。
+        List<Object> rootLibs = new ArrayList<>();
+        addLibrariesUnique(rootLibs, MiniJson.asList(root.get("libraries")));
+        addLibrariesUnique(rootLibs, List.of(library));
+        root.put("libraries", rootLibs);
+
+        Map<String, Object> rootArgs = MiniJson.obj(root, "arguments");
+        rootArgs = rootArgs == null ? new LinkedHashMap<>() : deepCopyMap(rootArgs);
+        if (rootArgs == null) {
+            rootArgs = new LinkedHashMap<>();
+        }
+        List<Object> topJvm = new ArrayList<>(jvmArgs);
+        List<Object> existingJvm = MiniJson.asList(rootArgs.get("jvm"));
+        if (existingJvm != null) {
+            topJvm.addAll(deepCopyList(existingJvm));
+        }
+        rootArgs.put("jvm", topJvm);
+        root.put("arguments", rootArgs);
+
+        root.remove("inheritsFrom");
+        root.remove("hidden");
+        root.put("id", versionId);
+        root.put("root", true);
+        root.put("jar", mcVersion);
+        root.put("type", entryType == null || entryType.isBlank() ? "release" : entryType);
+        root.put("time", entryTime);
+        root.put("releaseTime", entryReleaseTime);
+        root.put("mainClass", "com.cutepzy.supermc.launcher.SuperMcMain");
+        root.put("patches", patches);
         root.put("supermc", supermc);
 
         Path versionJson = versionDir.resolve(versionId + ".json");
@@ -160,7 +261,7 @@ public final class SetupMain {
         System.out.println("  Agent  : " + agentTarget);
         System.out.println("  基础版本: " + mcVersion);
         if (loaderParent != null) {
-            System.out.println("  继承加载器版本: " + loaderParent + "（使启动器 classpath 包含加载器库）");
+            System.out.println("  复用加载器版本: " + loaderParent + "（将其 patches 合并进入口，形成自包含 root+patches 版本）");
         }
         if (baseResult.createdJson) {
             System.out.println("  已从整合包版本 \"" + baseResult.sourceVersionId + "\" 的 game patch 补全原版基础版本配置: "
@@ -595,6 +696,74 @@ public final class SetupMain {
         } catch (IOException | RuntimeException e) {
             return null;
         }
+    }
+
+    private static Object deepCopy(Object value) {
+        if (value == null) {
+            return null;
+        }
+        return MiniJson.parse(MiniJson.stringify(value));
+    }
+
+    private static Map<String, Object> deepCopyMap(Map<String, Object> value) {
+        if (value == null) {
+            return null;
+        }
+        return MiniJson.asMap(deepCopy(value));
+    }
+
+    private static List<Object> deepCopyList(List<Object> value) {
+        if (value == null) {
+            return null;
+        }
+        return MiniJson.asList(deepCopy(value));
+    }
+
+    private static void addLibrariesUnique(List<Object> target, List<Object> source) {
+        if (source == null) {
+            return;
+        }
+        for (Object o : source) {
+            Map<String, Object> lib = MiniJson.asMap(o);
+            String name = lib == null ? null : MiniJson.str(lib, "name", null);
+            if (name == null) {
+                continue;
+            }
+            boolean exists = false;
+            for (Object existing : target) {
+                Map<String, Object> em = MiniJson.asMap(existing);
+                if (em != null && name.equals(MiniJson.str(em, "name", null))) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                target.add(deepCopy(o));
+            }
+        }
+    }
+
+    private static Map<String, Object> mergeArguments(Map<String, Object> base, Map<String, Object> extra) {
+        if (base == null && extra == null) {
+            return null;
+        }
+        Map<String, Object> merged = base == null ? new LinkedHashMap<>() : deepCopyMap(base);
+        if (merged == null) {
+            merged = new LinkedHashMap<>();
+        }
+        if (extra != null) {
+            for (String key : List.of("game", "jvm")) {
+                List<Object> extraList = MiniJson.asList(extra.get(key));
+                if (extraList == null) {
+                    continue;
+                }
+                List<Object> list = MiniJson.asList(merged.get(key));
+                list = list == null ? new ArrayList<>() : new ArrayList<>(list);
+                list.addAll(deepCopyList(extraList));
+                merged.put(key, list);
+            }
+        }
+        return merged;
     }
 
     private static boolean isNonEmptyFile(Path file) {

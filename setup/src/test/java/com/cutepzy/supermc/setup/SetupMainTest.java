@@ -134,17 +134,30 @@ class SetupMainTest {
         assertTrue(Files.isRegularFile(baseJar));
         assertEquals("client-26.4-jar", Files.readString(baseJar));
 
-        // 入口版本继承已安装的加载器 root 版本，使 FCL 的 classpath 包含加载器库；jar 仍指向基础版本 26.4
+        // 入口是自包含 root+patches 版本：FCL 解析 root 版本时会忽略顶层、仅按 patches 合并
         Path entryJson = f.versions.resolve("SuperMCLoader-26.4/SuperMCLoader-26.4.json");
         assertTrue(Files.isRegularFile(entryJson));
         Map<String, Object> entry = MiniJson.asMap(MiniJson.parse(Files.readString(entryJson, StandardCharsets.UTF_8)));
         assertEquals("SuperMCLoader-26.4", MiniJson.str(entry, "id", null));
-        assertEquals("[26.4] Rapid Optimization", MiniJson.str(entry, "inheritsFrom", null));
+        assertNull(entry.get("inheritsFrom"));
+        assertTrue(MiniJson.bool(entry, "root", false));
         assertEquals("26.4", MiniJson.str(entry, "jar", null));
         assertEquals("com.cutepzy.supermc.launcher.SuperMcMain", MiniJson.str(entry, "mainClass", null));
         assertEquals("2026-12-08T17:55:40+08:00", MiniJson.str(entry, "releaseTime", null));
         assertTrue(Files.isRegularFile(f.libraries.resolve("com/cutepzy/supermc/supermc-launcher-1.0.0.jar")));
         assertTrue(Files.isRegularFile(f.libraries.resolve("com/cutepzy/supermc/supermc-agent-1.0.0.jar")));
+
+        // 按 FCL 的 resolve 语义（patches 按 priority 升序合并）检查最终主类、库与 JVM 参数
+        Map<String, Object> resolved = simulateFclResolve(entry);
+        assertEquals("com.cutepzy.supermc.launcher.SuperMcMain", MiniJson.str(resolved, "mainClass", null));
+        assertTrue(libraryNames(resolved).contains("com.example:vanilla:1.0"));
+        assertTrue(libraryNames(resolved).contains("net.fabricmc:fabric-loader:0.20.1"));
+        assertTrue(libraryNames(resolved).contains("com.cutepzy.supermc:supermc-launcher:1.0.0"));
+        List<Object> resolvedJvm = MiniJson.asList(MiniJson.obj(resolved, "arguments").get("jvm"));
+        assertNotNull(resolvedJvm);
+        assertTrue(resolvedJvm.stream().map(String::valueOf).anyMatch(s -> s.startsWith("-javaagent:")));
+        assertTrue(resolvedJvm.contains("-Dsupermc.mcVersion=26.4"));
+        assertTrue(resolvedJvm.contains("-cp"));
 
         // FCL 无法创建子 JVM，入口需通过 -javaagent 在启动早期挂载菜单 agent，并携带 SuperMC 系统属性
         Map<String, Object> arguments = MiniJson.obj(entry, "arguments");
@@ -156,11 +169,63 @@ class SetupMainTest {
         assertTrue(jvmArgs.contains("-Dsupermc.mcVersion=26.4"));
         assertTrue(jvmArgs.stream().map(String::valueOf).anyMatch(s -> s.startsWith("-Dsupermc.gameDir=")));
         // FCL 会丢弃 url 为空的 LibraryDownloadInfo，因此 artifact.url 必须非空
-        Map<String, Object> launcherLib = MiniJson.asMap(MiniJson.asList(entry.get("libraries")).get(0));
+        Object launcherLibObj = MiniJson.asList(entry.get("libraries")).stream()
+                .filter(o -> String.valueOf(MiniJson.str(MiniJson.asMap(o), "name", "")).contains("supermc-launcher"))
+                .findFirst().orElse(null);
+        assertNotNull(launcherLibObj);
+        Map<String, Object> launcherLib = MiniJson.asMap(launcherLibObj);
         Map<String, Object> artifact = MiniJson.asMap(MiniJson.asMap(launcherLib.get("downloads")).get("artifact"));
         String url = MiniJson.str(artifact, "url", "");
         assertNotNull(url);
         assertFalse(url.isBlank());
+    }
+
+    /** 模拟 FCL Version.resolve：root 版本仅按 patches 的 priority 升序合并 mainClass、libraries 与 arguments。 */
+    private static Map<String, Object> simulateFclResolve(Map<String, Object> entry) {
+        List<Object> patches = new ArrayList<>(MiniJson.asList(entry.get("patches")));
+        patches.sort((a, b) -> Long.compare(
+                MiniJson.num(MiniJson.asMap(a), "priority", Long.MIN_VALUE),
+                MiniJson.num(MiniJson.asMap(b), "priority", Long.MIN_VALUE)));
+        String mainClass = null;
+        List<Object> libs = new ArrayList<>();
+        Map<String, Object> args = new LinkedHashMap<>();
+        for (Object o : patches) {
+            Map<String, Object> p = MiniJson.asMap(o);
+            String mc = MiniJson.str(p, "mainClass", null);
+            if (mc != null) {
+                mainClass = mc;
+            }
+            List<Object> pl = MiniJson.asList(p.get("libraries"));
+            if (pl != null) {
+                libs.addAll(pl);
+            }
+            Map<String, Object> pa = MiniJson.obj(p, "arguments");
+            if (pa != null) {
+                for (String key : List.of("game", "jvm")) {
+                    List<Object> extra = MiniJson.asList(pa.get(key));
+                    if (extra == null) {
+                        continue;
+                    }
+                    List<Object> cur = MiniJson.asList(args.get(key));
+                    cur = cur == null ? new ArrayList<>() : new ArrayList<>(cur);
+                    cur.addAll(extra);
+                    args.put(key, cur);
+                }
+            }
+        }
+        Map<String, Object> resolved = new LinkedHashMap<>();
+        resolved.put("mainClass", mainClass);
+        resolved.put("libraries", libs);
+        resolved.put("arguments", args);
+        return resolved;
+    }
+
+    private static List<String> libraryNames(Map<String, Object> version) {
+        List<String> names = new ArrayList<>();
+        for (Object o : MiniJson.asList(version.get("libraries"))) {
+            names.add(MiniJson.str(MiniJson.asMap(o), "name", ""));
+        }
+        return names;
     }
 
     @Test
@@ -196,7 +261,11 @@ class SetupMainTest {
         Path entryJson = f.versions.resolve("SuperMCLoader-26.4/SuperMCLoader-26.4.json");
         assertTrue(Files.isRegularFile(entryJson));
         Map<String, Object> entry = MiniJson.asMap(MiniJson.parse(Files.readString(entryJson, StandardCharsets.UTF_8)));
-        assertEquals("26.4", MiniJson.str(entry, "inheritsFrom", null));
+        assertNull(entry.get("inheritsFrom"));
+        assertTrue(MiniJson.bool(entry, "root", false));
+        assertEquals("com.cutepzy.supermc.launcher.SuperMcMain", MiniJson.str(entry, "mainClass", null));
+        assertEquals("com.cutepzy.supermc.launcher.SuperMcMain",
+                MiniJson.str(simulateFclResolve(entry), "mainClass", null));
     }
 
     @Test
@@ -228,7 +297,16 @@ class SetupMainTest {
 
         Map<String, Object> entry = MiniJson.asMap(MiniJson.parse(Files.readString(
                 f.versions.resolve("SuperMCLoader-26.4/SuperMCLoader-26.4.json"), StandardCharsets.UTF_8)));
-        assertEquals(fabricId, MiniJson.str(entry, "inheritsFrom", null));
+        assertNull(entry.get("inheritsFrom"));
+        assertTrue(MiniJson.bool(entry, "root", false));
         assertEquals("26.4", MiniJson.str(entry, "jar", null));
+        assertEquals("com.cutepzy.supermc.launcher.SuperMcMain", MiniJson.str(entry, "mainClass", null));
+        // 标准加载器版本被打包进 patches，FCL 解析后 classpath 必须含 fabric-loader 与 supermc-launcher
+        Map<String, Object> resolved = simulateFclResolve(entry);
+        assertEquals("com.cutepzy.supermc.launcher.SuperMcMain", MiniJson.str(resolved, "mainClass", null));
+        assertTrue(libraryNames(resolved).contains("net.fabricmc:fabric-loader:0.20.1"));
+        assertTrue(libraryNames(resolved).contains("com.cutepzy.supermc:supermc-launcher:1.0.0"));
+        assertTrue(libraryNames(entry).contains("net.fabricmc:fabric-loader:0.20.1"));
+        assertTrue(libraryNames(entry).contains("com.cutepzy.supermc:supermc-launcher:1.0.0"));
     }
 }
