@@ -11,7 +11,7 @@ import java.util.Comparator;
 import java.util.List;
 
 /**
- * 扫描 <gameDir>/mods 根目录与 Forge/NeoForge/Fabric/Unknown 子目录中的模组，
+ * 扫描 <gameDir>/mods 根目录与 Forge/NeoForge/Fabric/Multi/Unknown 子目录中的模组，
  * 供模组菜单展示（含已收纳、未激活的 .jar.supermod）。
  */
 public final class ModScanner {
@@ -48,7 +48,7 @@ public final class ModScanner {
         } catch (IOException ignored) {
         }
 
-        // 四个分类子目录（含 .jar.supermod 与可能误放的 .jar）
+        // 五个分类子目录（含 .jar.supermod 与可能误放的 .jar）
         for (LoaderType dirType : LoaderType.directoryOrder()) {
             Path dir = modsDir.resolve(dirType.directoryName());
             if (!Files.isDirectory(dir)) {

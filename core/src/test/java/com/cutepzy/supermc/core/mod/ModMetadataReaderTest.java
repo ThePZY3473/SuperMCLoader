@@ -108,6 +108,32 @@ class ModMetadataReaderTest {
     }
 
     @Test
+    void multiLoaderModKeepsSupportedLoaders() throws Exception {
+        Path jar = JarTestUtil.writeJar(dir, "multi.jar", Map.of(
+                "fabric.mod.json", "{\"id\":\"multi_demo\",\"name\":\"Multi Demo\",\"version\":\"1.0\"}",
+                "META-INF/mods.toml", "[[mods]]\nmodId=\"multi_demo\"\ndisplayName=\"Multi Demo\"\n"
+        ));
+        ModInfo info = ModMetadataReader.read(jar, true, "en_us");
+        assertEquals(LoaderType.MULTI, info.loader);
+        assertEquals("Multi Demo", info.name);
+        assertTrue(info.supportedLoaders.contains(LoaderType.FABRIC));
+        assertTrue(info.supportedLoaders.contains(LoaderType.FORGE));
+        assertEquals(2, info.supportedLoaders.size());
+        assertTrue(info.loaderLabel().contains("Fabric"));
+        assertTrue(info.loaderLabel().contains("Forge"));
+    }
+
+    @Test
+    void serviceComponentIsNeoForgeFallback() throws Exception {
+        Path jar = JarTestUtil.writeJar(dir, "drippyloadingscreen-earlywindow.jar", Map.of(
+                "META-INF/services/net.neoforged.neoforgespi.earlywindow.GraphicsBootstrapper", "x\n"));
+        ModInfo info = ModMetadataReader.read(jar, true, "en_us");
+        assertEquals(LoaderType.NEOFORGE, info.loader);
+        assertTrue(info.supportedLoaders.contains(LoaderType.NEOFORGE));
+        assertTrue(info.name.contains("drippyloadingscreen"));
+    }
+
+    @Test
     void fallbackForBrokenJar() throws Exception {
         Path broken = JarTestUtil.writeBytes(dir, "broken_mod.jar", "not azip".getBytes());
         ModInfo info = ModMetadataReader.read(broken, false, "en_us");

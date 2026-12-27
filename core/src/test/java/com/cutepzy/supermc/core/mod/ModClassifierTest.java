@@ -56,13 +56,35 @@ class ModClassifierTest {
     }
 
     @Test
-    void mixedMetadataIsUnknown() throws Exception {
+    void mixedMetadataIsMulti() throws Exception {
         Path mixed = JarTestUtil.writeJar(dir, "mixed.jar",
                 Map.of("fabric.mod.json", "{}", "META-INF/mods.toml", "[[mods]]\nmodId=\"x\"\n"));
         var r = ModClassifier.classify(mixed);
-        assertEquals(LoaderType.UNKNOWN, r.loader());
-        assertTrue(r.reason().contains("混合"));
+        assertEquals(LoaderType.MULTI, r.loader());
+        assertTrue(r.reason().contains("多加载器"));
         assertTrue(r.detected().contains(LoaderType.FABRIC));
+        assertTrue(r.detected().contains(LoaderType.FORGE));
+    }
+
+    @Test
+    void serviceFileWithoutModMetadataIsNeoForge() throws Exception {
+        Path early = JarTestUtil.writeJar(dir, "earlywindow.jar", Map.of(
+                "META-INF/services/net.neoforged.neoforgespi.earlywindow.GraphicsBootstrapper",
+                "example.Bootstrapper\n"));
+        var r = ModClassifier.classify(early);
+        assertEquals(LoaderType.NEOFORGE, r.loader());
+        assertTrue(r.reason().contains("services"));
+        assertTrue(r.detected().contains(LoaderType.NEOFORGE));
+    }
+
+    @Test
+    void multiLoaderWithNeoAndForgeMetadata() throws Exception {
+        Path both = JarTestUtil.writeJar(dir, "bothfml.jar", Map.of(
+                "META-INF/neoforge.mods.toml", "[[mods]]\nmodId=\"demo\"\n",
+                "META-INF/mods.toml", "[[mods]]\nmodId=\"demo\"\n"));
+        var r = ModClassifier.classify(both);
+        assertEquals(LoaderType.MULTI, r.loader());
+        assertTrue(r.detected().contains(LoaderType.NEOFORGE));
         assertTrue(r.detected().contains(LoaderType.FORGE));
     }
 

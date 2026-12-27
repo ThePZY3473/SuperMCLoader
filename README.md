@@ -74,7 +74,7 @@ SuperMCLoader **不会自动下载、安装或生成 Forge / NeoForge / Fabric �
 - 同时安装了多个加载器：优先选择 `launcher_profiles.json` 中 `lastVersionId` 指向的候选，否则选择最新的匹配版本。
 - 一个加载器都没安装：按原版启动。
 - 启动器目录无法自动识别时，配置 `.superloader/config.json`（见上）。
-- **FCL（Fold Craft Launcher）**：FCL 通过 `mio.Wrapper` 启动游戏，并会在启动前过滤版本配置中的 `org.lwjgl` 等库、改用自带的 LWJGL 与运行时。SuperMCLoader 检测到 `mio.Wrapper` 父进程时会自动进入 FCL 兼容模式：继承父 JVM 的平台属性、代理与 `classpath` 中 FCL 注入的运行时，并以 `mio.Wrapper` 包装目标加载器主类启动子进程；加载器严格校验也会按 FCL 的库过滤规则识别自带 LWJGL。FCL 导入的整合包版本（如 `[26.4] Rapid Optimization`，带 `patches`、没有 `inheritsFrom`）同样会作为加载器候选被检测与委托。注意：如果 FCL 为该整合包版本开启了版本隔离，则整合包自身的 `mods/`、`config/` 在该版本目录中，而 `SuperMCLoader-<mcVersion>` 入口默认不隔离（使用 `.minecraft/` 下的 `mods/`、`config/`）；需要时可在 FCL 的版本设置中调整。
+- **FCL（Fold Craft Launcher）**：FCL 通过 `mio.Wrapper` 启动游戏，并会在启动前过滤版本配置中的 `org.lwjgl` 等库、改用自带的 LWJGL 与运行时。SuperMCLoader 检测到 `mio.Wrapper` 父进程时会自动进入 FCL 兼容模式：继承父 JVM 的平台属性、代理与 `classpath` 中 FCL 注入的运行时，并在当前 JVM 内直接反射调用目标加载器主类（避免 FCL 无法执行应用私有目录中的 `java` 二进制导致 `Permission denied`）；加载器严格校验也会按 FCL 的库过滤规则识别自带 LWJGL 与平台原生库。setup 生成的入口版本会继承已安装加载器的父版本并在 `arguments.jvm` 中加入 `-javaagent`，确保 FCL 的 classpath 包含加载器库与 SuperMCLoader 菜单 agent。FCL 导入的整合包版本（如 `[26.4] Rapid Optimization`，带 `patches`、没有 `inheritsFrom`）同样会作为加载器候选被检测与委托。注意：如果 FCL 为该整合包版本开启了版本隔离，则整合包自身的 `mods/`、`config/` 在该版本目录中，而 `SuperMCLoader-<mcVersion>` 入口默认不隔离（使用 `.minecraft/` 下的 `mods/`、`config/`）；需要时可在 FCL 的版本设置中调整。
 - **Prism / MultiMC**：SuperMCLoader 可读取 `instances/<实例>/mmc-pack.json` 识别组件并在菜单中展示模组，但 Prism 不生成标准 `versions/<id>/<id>.json`，因此默认无法委托其加载器启动（会按原版启动并在日志中说明）；如需完整使用，请使用标准 `versions/libraries` 布局的启动器，或参考 [docs/模组识别方式.md](docs/模组识别方式.md)。
 
 ### 3. 启动与模组管理
@@ -82,8 +82,8 @@ SuperMCLoader **不会自动下载、安装或生成 Forge / NeoForge / Fabric �
 选择 `SuperMCLoader-<mcVersion>` 启动后：
 
 - 游戏会照常经过启动包装器，再启动原版或已检测到的加载器；所有 `--gameDir`、账号、内存等参数都会沿用。
-- `mods/` 根目录下的 `.jar` 会按模组元数据被分类收纳到 `mods/Forge/`、`mods/NeoForge/`、`mods/Fabric/`、`mods/Unknown/`，并加上 `.supermod` 后缀；仅在通过 SuperMCLoader 启动时执行。
-- 检测到已安装的加载器时，会把该加载器对应目录里的模组放回 `mods/` 根目录并去掉 `.supermod` 后缀，保证官方加载器正常读取。
+- `mods/` 根目录下的 `.jar` 会按模组元数据被分类收纳到 `mods/Forge/`、`mods/NeoForge/`、`mods/Fabric/`、`mods/Multi/`、`mods/Unknown/`，并加上 `.supermod` 后缀；仅在通过 SuperMCLoader 启动时执行。同时包含多个加载器元数据的通用模组归入 `mods/Multi/`，并记录其支持的加载器集合；只有 NeoForge 等加载器服务文件（如 `META-INF/services/net.neoforged.*`）的组件会按服务命名空间归入对应加载器。
+- 检测到已安装的加载器时，会把该加载器对应目录里的模组放回 `mods/` 根目录并去掉 `.supermod` 后缀，保证官方加载器正常读取；`mods/Multi/` 中的多加载器模组在任一受支持的加载器启动时自动还原，否则保持收纳。
 - 未安装某加载器时，其模组保持收纳，不会被其他加载器误加载；之后安装或切换加载器，再次通过 SuperMCLoader 启动即可自动整理。
 - 同名同内容文件会自动去重；同名但内容不同的文件不会被覆盖，而是以 `.conflict-N` 形式重命名保留。
 - 直接启动原版或其他版本时，SuperMCLoader 不参与。
@@ -102,6 +102,7 @@ SuperMCLoader **不会自动下载、安装或生成 Forge / NeoForge / Fabric �
   - Forge：白色
   - NeoForge：橙色
   - Fabric：淡蓝色
+  - Multi：绿色（多加载器通用模组，第二行同时显示支持列表，例如 `Multi (Forge / NeoForge / Fabric)`）
   - Unknown：红色（识别不出加载器的模组）
 - 点击条目进入详情：图标、名称、版本、作者、文件路径、激活/收纳状态与描述。
 - 详情页的 **“配置 / Config”** 按钮：

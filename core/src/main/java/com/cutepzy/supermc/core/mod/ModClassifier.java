@@ -20,7 +20,8 @@ import java.util.zip.ZipFile;
  *  - META-INF/neoforge.mods.toml → NeoForge
  *  - META-INF/mods.toml → 根据内容判断 Forge 或 NeoForge（含 neoforge 依赖判为 NeoForge，否则 Forge）
  *  - mcmod.info → Forge（旧版）
- *  - 同时命中多个不同加载器元数据（混合 jar）→ Unknown
+ *  - 同时命中多个不同加载器元数据（混合 jar）→ Multi（多加载器通用模组），detected 记录支持集合
+ *  - 无常规元数据但含 META-INF/services/net.neoforged.* 等加载器服务文件 → 对应加载器（如 NeoForge 早期窗口组件）
  *  - 无匹配元数据 / 损坏文件 → Unknown
  */
 public final class ModClassifier {
@@ -68,17 +69,61 @@ public final class ModClassifier {
             }
 
             if (detected.isEmpty()) {
-                return new Result(LoaderType.UNKNOWN, true, Set.of(), "未找到任何加载器元数据");
+                detected.addAll(detectServiceLoaders(zip));
+                if (detected.isEmpty()) {
+                    return new Result(LoaderType.UNKNOWN, true, Set.of(), "未找到任何加载器元数据");
+                }
+                reason.append("META-INF/services ").append(detected).append(' ');
             }
+            Set<LoaderType> supported = Collections.unmodifiableSet(EnumSet.copyOf(detected));
             if (detected.size() > 1) {
-                return new Result(LoaderType.UNKNOWN, true, Collections.unmodifiableSet(detected),
-                        "混合了多个加载器的元数据: " + detected + " (" + reason.toString().trim() + ")");
+                return new Result(LoaderType.MULTI, true, supported,
+                        "多加载器通用模组，支持 " + formatLoaders(detected) + " (" + reason.toString().trim() + ")");
             }
             LoaderType loader = detected.iterator().next();
-            return new Result(loader, true, Collections.unmodifiableSet(detected), reason.toString().trim());
+            return new Result(loader, true, supported, reason.toString().trim());
         } catch (IOException | RuntimeException e) {
             return new Result(LoaderType.UNKNOWN, false, Set.of(), "无法读取 jar: " + e.getMessage());
         }
+    }
+
+    /**
+     * 无常规模组元数据时，按加载器 SPI 服务文件判断归属。
+     * 例如 drippyloadingscreen 的早期窗口组件只有
+     * META-INF/services/net.neoforged.neoforgespi.earlywindow.GraphicsBootstrapper。
+     */
+    private static Set<LoaderType> detectServiceLoaders(ZipFile zip) {
+        Set<LoaderType> out = EnumSet.noneOf(LoaderType.class);
+        var entries = zip.entries();
+        while (entries.hasMoreElements()) {
+            ZipEntry entry = entries.nextElement();
+            String name = entry.getName();
+            if (!name.startsWith("META-INF/services/")) {
+                continue;
+            }
+            String service = name.substring("META-INF/services/".length());
+            if (service.startsWith("net.neoforged.")) {
+                out.add(LoaderType.NEOFORGE);
+            } else if (service.startsWith("net.minecraftforge.")) {
+                out.add(LoaderType.FORGE);
+            } else if (service.startsWith("net.fabricmc.") || service.startsWith("org.quiltmc.")) {
+                out.add(LoaderType.FABRIC);
+            }
+        }
+        return out;
+    }
+
+    private static String formatLoaders(Set<LoaderType> loaders) {
+        StringBuilder sb = new StringBuilder();
+        for (LoaderType t : LoaderType.directoryOrder()) {
+            if (t.isLoader() && loaders.contains(t)) {
+                if (sb.length() > 0) {
+                    sb.append(" / ");
+                }
+                sb.append(t.displayName());
+            }
+        }
+        return sb.toString();
     }
 
     /** 读取 META-INF/mods.toml 内容判断是 Forge 还是 NeoForge。 */

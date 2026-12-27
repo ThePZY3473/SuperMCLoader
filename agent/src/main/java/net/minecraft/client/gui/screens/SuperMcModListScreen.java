@@ -111,8 +111,8 @@ public final class SuperMcModListScreen extends Screen {
         if (tokens.length == 0) {
             return true;
         }
-        String haystack = (m.name + " " + m.modId + " " + m.loader.displayName() + " " + m.fileName() + " " + m.version)
-                .toLowerCase(Locale.ROOT);
+        String haystack = (m.name + " " + m.modId + " " + m.loader.displayName() + " " + m.supportedLabel()
+                + " " + m.fileName() + " " + m.version).toLowerCase(Locale.ROOT);
         for (String t : tokens) {
             if (!haystack.contains(t)) {
                 return false;
@@ -195,8 +195,8 @@ public final class SuperMcModListScreen extends Screen {
             }
             drawIcon(g, font, mod, l + 8, y + 6, 24);
             g.text(font, SuperMcUiUtil.trimToWidth(font, mod.name, w - 56), l + 40, y + 5, 0xFFFFFFFF);
-            String loaderText = mod.loader.displayName() + (mod.active ? "" : " · 已收纳");
-            g.text(font, loaderText, l + 40, y + 19, mod.loader.argb());
+            String loaderText = mod.loaderLabel() + (mod.active ? "" : " · 已收纳");
+            g.text(font, SuperMcUiUtil.trimToWidth(font, loaderText, w - 56), l + 40, y + 19, mod.loader.argb());
         }
         if (filtered.isEmpty()) {
             g.centeredText(font, "没有匹配的模组 / No mods found", width / 2, top + 24, 0xFFAAAAAA);

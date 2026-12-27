@@ -80,7 +80,7 @@ public final class SuperMcModDetailScreen extends Screen {
         int textX = l + 66;
         int textW = w - 78;
         g.text(font, SuperMcUiUtil.trimToWidth(font, mod.name, textW), textX, bodyTop + 10, 0xFFFFFFFF);
-        g.text(font, SuperMcUiUtil.trimToWidth(font, mod.loader.displayName(), textW), textX, bodyTop + 26, mod.loader.argb());
+        g.text(font, SuperMcUiUtil.trimToWidth(font, mod.loaderLabel(), textW), textX, bodyTop + 26, mod.loader.argb());
         String statusText = mod.active
                 ? "状态: 已激活（已还原到 mods/）"
                 : "状态: 已收纳（mods/" + mod.loader.directoryName() + "/）";
@@ -90,6 +90,9 @@ public final class SuperMcModDetailScreen extends Screen {
         int y = bodyTop + 68;
         y = drawInfo(g, font, l + 10, y, w - 20, "版本 / Version", mod.version);
         y = drawInfo(g, font, l + 10, y, w - 20, "作者 / Authors", mod.authors);
+        if (mod.loader == LoaderType.MULTI) {
+            y = drawInfo(g, font, l + 10, y, w - 20, "支持加载器 / Supports", mod.supportedLabel());
+        }
         y = drawInfo(g, font, l + 10, y, w - 20, "文件 / File", mod.fileName());
         if (mod.file != null) {
             y = drawInfo(g, font, l + 10, y, w - 20, "路径 / Path", mod.file.toString());

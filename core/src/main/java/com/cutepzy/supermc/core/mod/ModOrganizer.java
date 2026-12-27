@@ -23,9 +23,10 @@ import java.util.TreeSet;
  *
  * 启动顺序（每次通过 SuperMCLoader 启动）：
  *  1. 检测当前启动器实例中实际安装的加载器（由 launcher 的严格检测得出，可为空）
- *  2. 收纳：把 mods 根目录所有 .jar 按识别结果移入 mods/&lt;Forge|NeoForge|Fabric|Unknown&gt;
+ *  2. 收纳：把 mods 根目录所有 .jar 按识别结果移入 mods/&lt;Forge|NeoForge|Fabric|Multi|Unknown&gt;
  *     并追加 .supermod 后缀；同时纠正放错子目录的模组
- *  3. 还原：对本次检测到的每个加载器，把对应子目录内 *.jar.supermod 去掉后缀移回 mods 根目录
+ *  3. 还原：对本次检测到的每个加载器，把对应子目录内 *.jar.supermod 去掉后缀移回 mods 根目录；
+ *     mods/Multi 中的多加载器通用模组在任一受支持的加载器启动时还原
  *  4. 写入状态文件 &lt;gameDir&gt;/.superloader/state.json，并记录加载器变更事件
  *
  * 冲突规则：目标文件已存在且内容相同（SHA-256）则去重删除源文件；内容不同则改名追加 .conflict-N 不覆盖。
@@ -62,7 +63,7 @@ public final class ModOrganizer {
      * 执行完整启动前整理流程。
      *
      * @param gameDir   游戏目录（包含 mods/）
-     * @param installed 本次检测到的加载器及版本（版本可为 null；UNKNOWN 会被忽略）
+     * @param installed 本次检测到的加载器及版本（版本可为 null；UNKNOWN 与 MULTI 会被忽略）
      * @param mcVersion 当前 Minecraft 版本（可空）
      */
     public static Report prepare(Path gameDir, Map<LoaderType, String> installed, String mcVersion) {
@@ -83,7 +84,7 @@ public final class ModOrganizer {
 
         if (installed != null) {
             for (Map.Entry<LoaderType, String> e : installed.entrySet()) {
-                if (e.getKey() == null || e.getKey() == LoaderType.UNKNOWN) {
+                if (e.getKey() == null || !e.getKey().isLoader()) {
                     continue;
                 }
                 current.put(e.getKey().directoryName(), e.getValue() == null ? "" : e.getValue());
@@ -96,12 +97,17 @@ public final class ModOrganizer {
         // 2. 纠正放错子目录的模组
         correctSubdirectories(mods, logs);
 
-        // 3. 按检测到的加载器还原
+        // 3. 按检测到的加载器还原：单加载器模组按目录还原，Multi 模组在任一受支持的加载器启动时还原
+        Set<LoaderType> activeTypes = java.util.EnumSet.noneOf(LoaderType.class);
         for (String loaderName : current.keySet()) {
             LoaderType type = LoaderType.fromDirectoryName(loaderName);
-            if (type != LoaderType.UNKNOWN) {
+            if (type.isLoader()) {
+                activeTypes.add(type);
                 restore(mods, type, logs);
             }
+        }
+        if (!activeTypes.isEmpty()) {
+            restoreMulti(mods, activeTypes, logs);
         }
 
         // 4. 计算加载器变更事件并写入状态
@@ -206,6 +212,48 @@ public final class ModOrganizer {
         logs.add("已为 " + loader.displayName() + " 还原 " + restored + " 个模组");
     }
 
+    /**
+     * 还原 mods/Multi/ 中当前加载器支持的通用模组。
+     * 每次启动实时读取 jar 元数据判断支持集合，无需在状态文件中额外记录映射。
+     */
+    private static void restoreMulti(Path mods, Set<LoaderType> activeTypes, List<String> logs) {
+        Path dir = mods.resolve(LoaderType.MULTI.directoryName());
+        if (!Files.isDirectory(dir)) {
+            return;
+        }
+        int restored = 0;
+        for (Path p : listSorted(dir)) {
+            if (!Files.isRegularFile(p)) {
+                continue;
+            }
+            String name = p.getFileName().toString();
+            if (!name.endsWith(".jar" + LoaderType.SUPERMOD_SUFFIX)) {
+                continue;
+            }
+            ModClassifier.Result cls = ModClassifier.classify(p);
+            boolean supported = false;
+            for (LoaderType t : cls.detected()) {
+                if (activeTypes.contains(t)) {
+                    supported = true;
+                    break;
+                }
+            }
+            if (!supported) {
+                continue;
+            }
+            String targetName = name.substring(0, name.length() - LoaderType.SUPERMOD_SUFFIX.length());
+            try {
+                moveWithConflict(p, mods.resolve(targetName), logs);
+                restored++;
+            } catch (IOException e) {
+                logs.add("还原失败 Multi/" + name + ": " + e.getMessage());
+            }
+        }
+        if (restored > 0) {
+            logs.add("已为 Multi 还原 " + restored + " 个模组（当前加载器受支持）");
+        }
+    }
+
     // ------------------------------------------------------------------
     // 文件移动与冲突处理
     // ------------------------------------------------------------------
@@ -289,7 +337,7 @@ public final class ModOrganizer {
                 return result;
             }
             for (LoaderType t : LoaderType.directoryOrder()) {
-                if (t == LoaderType.UNKNOWN) {
+                if (!t.isLoader()) {
                     continue;
                 }
                 Object v = loaders.get(t.directoryName());

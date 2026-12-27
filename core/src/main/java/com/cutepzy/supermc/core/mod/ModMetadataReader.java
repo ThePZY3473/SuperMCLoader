@@ -35,6 +35,12 @@ public final class ModMetadataReader {
     public static ModInfo read(Path file, boolean active, String locale) {
         String loc = normalizeLocale(locale);
         ModClassifier.Result cls = ModClassifier.classify(file);
+        ModInfo info = readInternal(file, cls, active, loc);
+        // 多加载器模组（loader=Multi）需要保留 ModClassifier 识别出的支持加载器集合
+        return info.withSupportedLoaders(cls.detected());
+    }
+
+    private static ModInfo readInternal(Path file, ModClassifier.Result cls, boolean active, String loc) {
         LoaderType loader = cls.loader();
         if (!cls.validZip()) {
             return fallback(file, loader, active, false, cls.reason());

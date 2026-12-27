@@ -33,14 +33,16 @@ public final class SuperMcConfigBridge {
     }
 
     private static boolean tryLoaderScreen(Screen from, ModInfo mod) {
-        if (mod.loader == LoaderType.FABRIC) {
+        boolean multi = mod.loader == LoaderType.MULTI;
+        boolean unknown = mod.loader == LoaderType.UNKNOWN;
+        if (mod.loader == LoaderType.FABRIC || (multi && mod.supportedLoaders.contains(LoaderType.FABRIC))) {
             Screen screen = tryFabricModMenu(from, mod.modId);
             if (screen != null) {
                 Minecraft.getInstance().gui.setScreen(screen);
                 return true;
             }
         }
-        if (mod.loader == LoaderType.NEOFORGE || mod.loader == LoaderType.UNKNOWN) {
+        if (mod.loader == LoaderType.NEOFORGE || unknown || (multi && mod.supportedLoaders.contains(LoaderType.NEOFORGE))) {
             Screen screen = tryFml(from, mod.modId,
                     "net.neoforged.fml.ModList",
                     List.of("net.neoforged.neoforge.client.gui.IConfigScreenFactory"));
@@ -49,7 +51,7 @@ public final class SuperMcConfigBridge {
                 return true;
             }
         }
-        if (mod.loader == LoaderType.FORGE || mod.loader == LoaderType.UNKNOWN) {
+        if (mod.loader == LoaderType.FORGE || unknown || (multi && mod.supportedLoaders.contains(LoaderType.FORGE))) {
             Screen screen = tryFml(from, mod.modId,
                     "net.minecraftforge.fml.ModList",
                     List.of("net.minecraftforge.client.ConfigScreenHandler$ConfigScreenFactory",
