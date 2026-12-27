@@ -99,7 +99,10 @@ public final class SetupMain {
         artifact.put("path", LAUNCHER_GROUP_PATH + "/supermc-launcher-" + VERSION + ".jar");
         artifact.put("sha1", HashUtil.sha1(launcherTarget));
         artifact.put("size", Files.size(launcherTarget));
-        artifact.put("url", "");
+        // FCL 的 DownloadInfo 校验会拒绝空白 URL，并把整个 downloads.artifact 置为 null，
+        // 导致 Library.getPath() 回退到标准 Maven 路径而找不到本地的扁平路径 jar。
+        // 该地址仅作为非空占位；jar 由 setup 直接复制到 libraries，无需实际下载。
+        artifact.put("url", "https://example.invalid/" + LAUNCHER_GROUP_PATH + "/supermc-launcher-" + VERSION + ".jar");
         Map<String, Object> downloads = new LinkedHashMap<>();
         downloads.put("artifact", artifact);
         Map<String, Object> library = new LinkedHashMap<>();

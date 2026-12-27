@@ -145,6 +145,12 @@ class SetupMainTest {
         assertEquals("2026-12-08T17:55:40+08:00", MiniJson.str(entry, "releaseTime", null));
         assertTrue(Files.isRegularFile(f.libraries.resolve("com/cutepzy/supermc/supermc-launcher-1.0.0.jar")));
         assertTrue(Files.isRegularFile(f.libraries.resolve("com/cutepzy/supermc/supermc-agent-1.0.0.jar")));
+        // FCL 会丢弃 url 为空的 LibraryDownloadInfo，因此 artifact.url 必须非空
+        Map<String, Object> launcherLib = MiniJson.asMap(MiniJson.asList(entry.get("libraries")).get(0));
+        Map<String, Object> artifact = MiniJson.asMap(MiniJson.asMap(launcherLib.get("downloads")).get("artifact"));
+        String url = MiniJson.str(artifact, "url", "");
+        assertNotNull(url);
+        assertFalse(url.isBlank());
     }
 
     @Test
