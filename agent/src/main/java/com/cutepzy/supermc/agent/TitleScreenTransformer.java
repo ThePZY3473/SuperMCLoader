@@ -46,10 +46,10 @@ public final class TitleScreenTransformer implements ClassFileTransformer {
                         public void visitInsn(int opcode) {
                             if (opcode == Opcodes.RETURN) {
                                 super.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/invoke/MethodHandles", "lookup",
-                                        "()Ljava/lang/invoke/Lookup;", false);
+                                        "()Ljava/lang/invoke/MethodHandles$Lookup;", false);
                                 super.visitVarInsn(Opcodes.ALOAD, 0);
                                 super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOK_INTERNAL, "bootstrap",
-                                        "(Ljava/lang/invoke/Lookup;Ljava/lang/Object;)V", false);
+                                        "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/Object;)V", false);
                             }
                             super.visitInsn(opcode);
                         }

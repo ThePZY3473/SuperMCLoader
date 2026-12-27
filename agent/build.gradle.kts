@@ -4,7 +4,9 @@ plugins {
 
 dependencies {
     implementation(project(":core"))
-    implementation("org.ow2.asm:asm:9.11.1")
+    // 仅编译期使用：运行时使用游戏/加载器自身 classpath 中的 ASM，
+    // 避免把 org.objectweb.asm 打进 agent jar 导致 Fabric 等加载器报重复类错误。
+    compileOnly("org.ow2.asm:asm:9.11.1")
     // 仅编译期使用：由 CI 从 Mojang 官方地址下载 26.4.1 客户端 jar（不入库）
     compileOnly(files("libs/minecraft-client-26.4.1.jar"))
     // Minecraft 类签名中出现的第三方类型（仅编译期）
