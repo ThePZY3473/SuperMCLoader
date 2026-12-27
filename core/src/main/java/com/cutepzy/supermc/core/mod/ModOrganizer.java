@@ -13,9 +13,11 @@ import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 
 /**
@@ -98,7 +100,7 @@ public final class ModOrganizer {
         correctSubdirectories(mods, logs);
 
         // 3. 按检测到的加载器还原：单加载器模组按目录还原，Multi 模组在任一受支持的加载器启动时还原
-        Set<LoaderType> activeTypes = java.util.EnumSet.noneOf(LoaderType.class);
+        Set<LoaderType> activeTypes = EnumSet.noneOf(LoaderType.class);
         for (String loaderName : current.keySet()) {
             LoaderType type = LoaderType.fromDirectoryName(loaderName);
             if (type.isLoader()) {
